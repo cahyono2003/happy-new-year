@@ -1,0 +1,1659 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <title>Ladang Dandelion</title>
+    <style>
+        /* Reset dasar & latar hampir hitam penuh layar */
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html,
+        body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #020308;
+            touch-action: none;
+            user-select: none;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            cursor: grab;
+        }
+
+        canvas:active {
+            cursor: grabbing;
+        }
+
+        /* Petunjuk interaksi minimalis bergaya code-art */
+        .hint {
+            position: fixed;
+            left: 50%;
+            bottom: max(16px, env(safe-area-inset-bottom));
+            transform: translateX(-50%);
+            max-width: calc(100vw - 24px);
+            padding: 6px 12px;
+            border-radius: 999px;
+            font-size: clamp(9.5px, 2.7vw, 11px);
+            line-height: 1.35;
+            text-align: center;
+            letter-spacing: 0.02em;
+            color: rgba(240, 244, 255, 0.62);
+            background: rgba(8, 12, 22, 0.52);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(6px);
+            white-space: normal;
+            pointer-events: none;
+            transition: opacity 0.6s ease;
+        }
+
+        .hint:empty {
+            display: none;
+        }
+
+        /* Tombol lanjut ke WhatsApp saat seluruh benih bunga habis */
+        .wa-cta {
+            position: fixed;
+            left: 50%;
+            bottom: max(22px, env(safe-area-inset-bottom));
+            transform: translateX(-50%) translateY(10px);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 12px 24px;
+            border-radius: 999px;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            font-size: 14px;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+            text-decoration: none;
+            color: #241307;
+            background: linear-gradient(135deg, #ffe39c 0%, #ffb46e 55%, #ff8874 100%);
+            box-shadow:
+                0 10px 28px rgba(255, 168, 108, 0.42),
+                0 0 0 1px rgba(255, 240, 200, 0.45),
+                inset 0 1px 0 rgba(255, 255, 255, 0.65);
+            white-space: nowrap;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+            z-index: 20;
+        }
+
+        .wa-cta.is-visible {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+            pointer-events: auto;
+        }
+
+        .wa-cta:active {
+            transform: translateX(-50%) scale(0.96);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="glcanvas"></canvas>
+    <div class="hint" id="hint">Ketuk Semua Bunganya</div>
+    <a
+        href="https://wa.me/6281224581295?text=Halo%20ayang%2C%20aku%20udah%20liat%20bunganya.%20Yuk%20buka%20lembaran%20baru%20di%202027%20%F0%9F%A4%8D"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="wa-cta"
+        id="waBtn"
+    >Klik Untuk Lanjut</a>
+
+    <script>
+        (function () {
+            'use strict';
+
+            // =========================================================================
+            // 1. INISIALISASI CANVAS & KONTEKS WEBGL MURNI
+            // =========================================================================
+            const canvas = document.getElementById('glcanvas');
+            const hintEl = document.getElementById('hint');
+            const waBtn = document.getElementById('waBtn');
+            const gl = canvas.getContext('webgl', {
+                alpha: false,
+                antialias: true,
+                powerPreference: 'high-performance'
+            }) || canvas.getContext('experimental-webgl', { alpha: false });
+
+            if (!gl) {
+                document.body.innerHTML = '<p style="color:#fff;padding:24px;">WebGL tidak didukung di browser ini.</p>';
+                return;
+            }
+
+            // Additive blending untuk pendar cahaya code-art yang terang & lembut
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+            gl.disable(gl.DEPTH_TEST);
+            gl.clearColor(0.010, 0.013, 0.028, 1.0);
+
+            // =========================================================================
+            // 2. VERTEX & FRAGMENT SHADER (MENDUKUNG gl.LINES DAN gl.POINTS DI GPU)
+            // =========================================================================
+            const VERTEX_SHADER_SRC = `
+                precision highp float;
+
+                // Maksimal 8 atribut agar kompatibel 100% di semua GPU WebGL1 (HP & laptop)
+                attribute vec3 aBasePos;      // Posisi dasar (batang/inti/sulur/debu) atau arah unit benih
+                attribute vec3 aLocalCoord;   // Koordinat lokal benih (u, v, jarak sepanjang tangkai)
+                attribute vec4 aColor;        // RGB + alpha dasar
+                attribute vec4 aMeta;         // x: tipe (0=batang, 1=inti, 2=benih, 3=debu, 4=sulur), y: ukuran titik, z: skala bunga, w: param t batang / tinggi sulur
+                attribute vec4 aSeedRand;     // x: speed, y: spinSpeed, z: turbFreq, w: lifeFactor
+                attribute vec4 aRelease;      // x: waktu lepas absolut, yzw: arah angin benih
+                attribute vec3 aFlowerOrigin; // Pusat kepala bunga (x, y, z)
+                attribute float aBloomOffset; // Jeda mekar tiap bunga agar bergantian
+
+                uniform mat4 uProj;
+                uniform mat4 uView;
+                uniform float uTime;
+                uniform float uPixelRatio;
+                uniform float uScaleAdjust;
+
+                varying vec4 vColor;
+                varying float vSoftness;
+
+                // Rotasi 3D Rodrigues di sekitar sumbu sembarang
+                vec3 rotateAxis(vec3 p, vec3 axis, float angle) {
+                    float c = cos(angle);
+                    float s = sin(angle);
+                    return p * c + cross(axis, p) * s + axis * dot(axis, p) * (1.0 - c);
+                }
+
+                // Membentuk basis ortonormal dari vektor arah benih
+                void buildBasis(vec3 dir, out vec3 rightVec, out vec3 upVec) {
+                    vec3 ref = abs(dir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+                    rightVec = normalize(cross(ref, dir));
+                    upVec = cross(dir, rightVec);
+                }
+
+                void main() {
+                    float pType = aMeta.x;
+                    float baseSize = aMeta.y;
+                    float flowerScale = aMeta.z;
+                    float param = aMeta.w;
+
+                    // Waktu lokal per bunga supaya mekar bergantian
+                    float localTime = max(0.0, uTime - aBloomOffset);
+
+                    vec3 worldPos = vec3(0.0);
+                    float alpha = aColor.a;
+                    vec3 rgb = aColor.rgb;
+                    vSoftness = 1.0;
+
+                    // Ayunan angin lembut per bunga (batang & inti tetap bergoyang di tempat)
+                    float windPhase = aFlowerOrigin.x * 1.15 + aFlowerOrigin.z * 0.85;
+                    float windX = sin(uTime * 1.15 + windPhase) * 0.08 + sin(uTime * 2.2 + windPhase * 1.6) * 0.024;
+                    float windZ = cos(uTime * 0.95 + windPhase * 1.1) * 0.05;
+
+                    // -----------------------------------------------------------------
+                    // TIPE 0: BATANG HIJAU REDUP TEBAL MELENGKUNG (tumbuh 0-3 detik lokal)
+                    // -----------------------------------------------------------------
+                    if (pType < 0.5) {
+                        float growProgress = smoothstep(0.0, 3.0, localTime);
+                        float visible = smoothstep(param - 0.05, param + 0.015, growProgress);
+                        if (param > growProgress + 0.025) {
+                            visible = 0.0;
+                        }
+                        alpha *= visible;
+
+                        float swayWeight = param * param;
+                        worldPos = aBasePos + vec3(windX * swayWeight, 0.0, windZ * swayWeight) * flowerScale;
+                    }
+                    // -----------------------------------------------------------------
+                    // TIPE 1: PUSAT BUNGA BERPENDAR KEEMASAN (tetap di tempat)
+                    // -----------------------------------------------------------------
+                    else if (pType < 1.5) {
+                        float coreReveal = smoothstep(2.1, 3.3, localTime);
+                        float bloomPulse = 1.0 + 0.08 * sin(uTime * 2.1 + aSeedRand.x * 6.28);
+                        alpha *= coreReveal;
+
+                        vec3 swayOffset = vec3(windX, 0.0, windZ) * flowerScale;
+                        worldPos = aFlowerOrigin + aBasePos * bloomPulse + swayOffset;
+                        vSoftness = 0.72;
+                    }
+                    // -----------------------------------------------------------------
+                    // TIPE 2: BENIH DANDELION UTUH (tangkai + 8-12 helai payung bulu)
+                    // -----------------------------------------------------------------
+                    else if (pType < 2.5) {
+                        vec3 seedDir = normalize(aBasePos);
+                        vec3 rightVec;
+                        vec3 upVec;
+                        buildBasis(seedDir, rightVec, upVec);
+
+                        // Mekar dari pusat ke luar (3-6 detik waktu lokal bunga)
+                        float stagger = aSeedRand.x * 0.55;
+                        float bloom = smoothstep(3.0 + stagger, 5.45 + stagger, localTime);
+                        float stemGrow = mix(0.03, 1.0, bloom);
+                        float umbrellaOpen = smoothstep(0.28, 1.0, bloom);
+                        alpha *= smoothstep(0.02, 0.25, bloom);
+
+                        float along = aLocalCoord.z * stemGrow;
+                        vec3 localVec = (rightVec * (aLocalCoord.x * umbrellaOpen)
+                                       + upVec * (aLocalCoord.y * umbrellaOpen)
+                                       + seedDir * along) * flowerScale;
+
+                        // Goyang halus sebelum lepas
+                        float microSway = sin(uTime * 2.0 + aSeedRand.z * 10.0) * 0.016 * along * flowerScale;
+                        localVec += rightVec * microSway;
+
+                        vec3 attachedOrigin = aFlowerOrigin + vec3(windX, 0.0, windZ) * flowerScale;
+                        float releaseTime = aRelease.x;
+
+                        if (releaseTime > 0.0 && uTime > releaseTime) {
+                            float flyTime = uTime - releaseTime;
+                            float life = 4.0 + aSeedRand.w * 2.0; // Melayang 4-6 detik
+
+                            if (flyTime >= life) {
+                                alpha = 0.0;
+                            } else {
+                                float fadeOut = 1.0 - smoothstep(life - 1.3, life, flyTime);
+                                alpha *= fadeOut;
+
+                                vec3 windDir = normalize(aRelease.yzw);
+                                float speed = 0.54 + aSeedRand.x * 0.65;
+                                float travel = flyTime * speed + 0.14 * flyTime * flyTime;
+
+                                // Ayunan turbulensi acak per benih
+                                float tf = 1.2 + aSeedRand.z * 1.9;
+                                vec3 turbulence = vec3(
+                                    sin(flyTime * tf + aSeedRand.x * 12.0) * 0.22,
+                                    sin(flyTime * (tf * 0.85) + aSeedRand.y * 9.0) * 0.16 + 0.06 * sin(flyTime * 2.5),
+                                    cos(flyTime * (tf * 1.1) + aSeedRand.w * 15.0) * 0.22
+                                ) * min(1.0, flyTime * 0.9);
+
+                                // Putaran 3D utuh untuk garis tangkai, helai bulu, dan titik ujung
+                                vec3 spinAxis = normalize(vec3(
+                                    aSeedRand.x - 0.5,
+                                    aSeedRand.y - 0.5,
+                                    aSeedRand.z - 0.5
+                                ) + vec3(0.18, 0.28, 0.22));
+                                float spinAngle = flyTime * (1.15 + aSeedRand.y * 2.4);
+
+                                vec3 pivotCenter = seedDir * (0.56 * flowerScale);
+                                vec3 rotatedSeed = rotateAxis(localVec - pivotCenter, spinAxis, spinAngle) + pivotCenter;
+
+                                worldPos = attachedOrigin + rotatedSeed + windDir * travel + turbulence;
+                            }
+                        } else {
+                            worldPos = attachedOrigin + localVec;
+                        }
+                    }
+                    // -----------------------------------------------------------------
+                    // TIPE 3: DEBU CAHAYA MELAYANG DI LATAR
+                    // -----------------------------------------------------------------
+                    else if (pType < 3.5) {
+                        float t = uTime * (0.16 + aSeedRand.x * 0.24) + aSeedRand.y * 20.0;
+                        vec3 drift = vec3(
+                            sin(t) * 0.55 + uTime * 0.03 * aSeedRand.z,
+                            cos(t * 0.8) * 0.4 + sin(uTime * 0.35 + aSeedRand.w * 6.0) * 0.14,
+                            sin(t * 0.7 + 1.4) * 0.35
+                        );
+                        worldPos = aBasePos + drift;
+                        worldPos.x = mod(worldPos.x + 6.0, 12.0) - 6.0;
+                        alpha *= 0.48 + 0.52 * sin(uTime * (1.1 + aSeedRand.w * 1.4) + aSeedRand.y * 10.0);
+                        vSoftness = 0.75;
+                    }
+                    // -----------------------------------------------------------------
+                    // TIPE 4: SULUR CAHAYA TIPIS MEMANJANG KE ATAS DI LATAR BELAKANG
+                    // -----------------------------------------------------------------
+                    else if (pType < 4.5) {
+                        float reveal = smoothstep(0.0, 2.2, uTime);
+                        float wave = sin(uTime * (0.7 + aSeedRand.x * 0.45) + param * 3.8 + aSeedRand.y * 6.28)
+                                   * (0.04 + 0.14 * param);
+                        float waveZ = cos(uTime * 0.55 + param * 2.5 + aSeedRand.z * 6.28) * 0.06 * param;
+                        float shimmer = 0.65 + 0.35 * sin(uTime * 1.4 + param * 5.0 + aSeedRand.w * 6.28);
+                        worldPos = aBasePos + vec3(wave, 0.0, waveZ);
+                        alpha *= reveal * shimmer;
+                    }
+                    // -----------------------------------------------------------------
+                    // TIPE 5: RUMPUT CAHAYA DI BAGIAN BAWAH (tumbuh cepat + goyang angin)
+                    // -----------------------------------------------------------------
+                    else if (pType < 5.5) {
+                        float grassGrow = smoothstep(0.0, 1.8, uTime);
+                        float vis = smoothstep(param - 0.10, param + 0.02, grassGrow);
+                        if (param > grassGrow + 0.04) {
+                            vis = 0.0;
+                        }
+                        alpha *= vis;
+
+                        float gPhase = aBasePos.x * 1.45 + aBasePos.z * 1.1 + aSeedRand.x * 6.28;
+                        float gWindX = sin(uTime * 1.45 + gPhase) * 0.09 + sin(uTime * 2.9 + gPhase * 1.3) * 0.028;
+                        float gWindZ = cos(uTime * 1.15 + gPhase * 0.9) * 0.045;
+                        float sway = param * param;
+                        worldPos = aBasePos + vec3(gWindX * sway, -0.02 * sway, gWindZ * sway);
+                        vSoftness = 0.85;
+                    }
+                    // -----------------------------------------------------------------
+                    // TIPE 6: BINTANG-BINTANG BERKELIP DI LANGIT ATAS
+                    // -----------------------------------------------------------------
+                    else if (pType < 6.5) {
+                        float fadeIn = smoothstep(0.0, 1.6, uTime);
+                        float twinkle = 0.48 + 0.52 * sin(uTime * (1.2 + aSeedRand.x * 2.6) + aSeedRand.y * 6.283);
+                        float pulse = 0.90 + 0.16 * twinkle;
+                        worldPos = aBasePos + aLocalCoord * pulse;
+                        alpha *= fadeIn * twinkle;
+                        vSoftness = 1.15;
+                    }
+                    // -----------------------------------------------------------------
+                    // TIPE 7: KEMBANG API BERKELAP-KELIP DI LANGIT
+                    // -----------------------------------------------------------------
+                    else {
+                        float cycleLen = max(4.0, aRelease.x);
+                        float activeT = uTime - aBloomOffset;
+                        if (activeT < 0.0) {
+                            alpha = 0.0;
+                        } else {
+                            float ct = mod(activeT, cycleLen);
+                            float launchDur = 0.85;
+
+                            if (param < 0.5) {
+                                // Roket meluncur ke atas sebelum meledak
+                                if (ct >= launchDur) {
+                                    alpha = 0.0;
+                                } else {
+                                    float lag = aLocalCoord.x;
+                                    float tRise = clamp((ct - lag) / launchDur, 0.0, 1.0);
+                                    float rem = 1.0 - tRise;
+                                    worldPos = aFlowerOrigin + aRelease.yzw * (rem * rem);
+                                    alpha *= smoothstep(0.0, 0.15, tRise) * (1.0 - lag * 4.5);
+                                    vSoftness = 0.85;
+                                }
+                            } else if (param < 1.5) {
+                                // Percikan ledakan mekar + gravitasi + kelip jatuh
+                                float bt = ct - launchDur;
+                                float burstDur = 2.75;
+                                if (bt <= 0.0 || bt >= burstDur) {
+                                    alpha = 0.0;
+                                } else {
+                                    float btEff = max(0.0, bt - aLocalCoord.y);
+                                    float speed = aLocalCoord.x * flowerScale;
+                                    float radial = speed * (1.0 - exp(-btEff * 2.6)) * 1.18;
+                                    vec3 grav = vec3(0.0, -0.17 * btEff * btEff, 0.0);
+                                    worldPos = aFlowerOrigin + aBasePos * radial + grav;
+
+                                    float fade = smoothstep(0.0, 0.06, bt) * (1.0 - smoothstep(1.30, burstDur, bt));
+                                    float glitter = 0.68 + 0.32 * sin(bt * (14.0 + aSeedRand.y * 12.0) + aSeedRand.x * 31.0);
+                                    alpha *= fade * glitter;
+                                    vSoftness = 0.90;
+                                }
+                            } else {
+                                // Kilatan cahaya hangat di titik ledakan
+                                float bt = ct - launchDur;
+                                if (bt <= 0.0 || bt >= 0.45) {
+                                    alpha = 0.0;
+                                } else {
+                                    worldPos = aFlowerOrigin;
+                                    alpha *= (1.0 - smoothstep(0.0, 0.45, bt));
+                                    vSoftness = 0.55;
+                                }
+                            }
+                        }
+                    }
+
+                    vec4 viewPos = uView * vec4(worldPos, 1.0);
+                    gl_Position = uProj * viewPos;
+
+                    // Ukuran titik lebih besar & responsif jarak
+                    float dist = max(1.2, -viewPos.z);
+                    gl_PointSize = clamp((baseSize * uPixelRatio * uScaleAdjust) / dist, 1.2, 46.0);
+
+                    vColor = vec4(rgb, max(0.0, alpha));
+                }
+            `;
+
+            const FRAGMENT_SHADER_SRC = `
+                precision highp float;
+
+                uniform float uIsLine;
+
+                varying vec4 vColor;
+                varying float vSoftness;
+
+                void main() {
+                    if (vColor.a <= 0.004) discard;
+
+                    // Untuk gl.LINES: langsung render garis bercahaya
+                    if (uIsLine > 0.5) {
+                        gl_FragColor = vec4(vColor.rgb * vColor.a, vColor.a);
+                        return;
+                    }
+
+                    // Untuk gl.POINTS: pendar inti terang + halo lembut lebar
+                    vec2 uv = gl_PointCoord - vec2(0.5);
+                    float d = length(uv) * 2.0;
+                    if (d > 1.0) discard;
+
+                    float core = exp(-d * d * (3.6 * vSoftness));
+                    float halo = pow(max(0.0, 1.0 - d), 1.85) * 0.62;
+                    float glow = min(1.35, core + halo);
+
+                    gl_FragColor = vec4(vColor.rgb * glow, vColor.a * glow);
+                }
+            `;
+
+            function compileShader(type, src) {
+                const shader = gl.createShader(type);
+                gl.shaderSource(shader, src);
+                gl.compileShader(shader);
+                if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                    throw new Error(gl.getShaderInfoLog(shader));
+                }
+                return shader;
+            }
+
+            const program = gl.createProgram();
+            gl.attachShader(program, compileShader(gl.VERTEX_SHADER, VERTEX_SHADER_SRC));
+            gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC));
+            gl.linkProgram(program);
+            if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+                throw new Error(gl.getProgramInfoLog(program));
+            }
+            gl.useProgram(program);
+
+            // =========================================================================
+            // 3. STRUKTUR DATA GEOMETRI (BUFFER LINES & POINTS TERPISAH)
+            // =========================================================================
+            function createGeometryStore() {
+                return {
+                    basePos: [],
+                    localCoord: [],
+                    color: [],
+                    meta: [],
+                    seedRand: [],
+                    release: [],
+                    origin: [],
+                    bloomOffset: []
+                };
+            }
+
+            const lineStore = createGeometryStore();
+            const pointStore = createGeometryStore();
+
+            function pushVertex(store, opts) {
+                store.basePos.push(opts.basePos[0], opts.basePos[1], opts.basePos[2]);
+                store.localCoord.push(opts.localCoord[0], opts.localCoord[1], opts.localCoord[2]);
+                store.color.push(opts.color[0], opts.color[1], opts.color[2], opts.color[3]);
+                store.meta.push(opts.meta[0], opts.meta[1], opts.meta[2], opts.meta[3]);
+                store.seedRand.push(opts.rand[0], opts.rand[1], opts.rand[2], opts.rand[3]);
+                store.release.push(opts.release[0], opts.release[1], opts.release[2], opts.release[3]);
+                store.origin.push(opts.origin[0], opts.origin[1], opts.origin[2]);
+                store.bloomOffset.push(opts.bloomOffset);
+            }
+
+            function pushLineSegment(aOpts, bOpts) {
+                pushVertex(lineStore, aOpts);
+                pushVertex(lineStore, bOpts);
+            }
+
+            function evalStemCurve(t, start, ctrl, end) {
+                const it = 1 - t;
+                return [
+                    it * it * start[0] + 2 * it * t * ctrl[0] + t * t * end[0],
+                    it * it * start[1] + 2 * it * t * ctrl[1] + t * t * end[1],
+                    it * it * start[2] + 2 * it * t * ctrl[2] + t * t * end[2]
+                ];
+            }
+
+            // =========================================================================
+            // 4. PEMBANGUN LADANG DANDELION (1 UTAMA + 18 BUNGA DI SEKELILINGNYA)
+            // =========================================================================
+            const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+            const flowers = [];
+
+            function buildDandelion(cfg) {
+                const {
+                    origin,
+                    stemStart,
+                    stemCtrl,
+                    scale,
+                    seedCount,
+                    filamentCount,
+                    bloomOffset,
+                    brightness,
+                    isHero
+                } = cfg;
+
+                const flowerData = {
+                    origin,
+                    scale,
+                    bloomOffset,
+                    seeds: [],
+                    blownByClick: false,
+                    maxEndTime: 0
+                };
+
+                // A. Batang hijau redup sedikit melengkung, dibuat lebih tebal (multi-helai garis + titik pendar)
+                const stemSegments = isHero ? 36 : 20;
+                const strands = isHero ? 6 : 4;
+                const thickness = (isHero ? 0.022 : 0.014) * scale;
+
+                for (let s = 0; s < strands; s++) {
+                    const ang = (s / strands) * Math.PI * 2;
+                    const ox = Math.cos(ang) * thickness * (s === 0 ? 0.0 : 1.0);
+                    const oz = Math.sin(ang) * thickness * (s === 0 ? 0.0 : 1.0);
+
+                    for (let i = 0; i < stemSegments; i++) {
+                        const t0 = i / stemSegments;
+                        const t1 = (i + 1) / stemSegments;
+                        const p0 = evalStemCurve(t0, stemStart, stemCtrl, origin);
+                        const p1 = evalStemCurve(t1, stemStart, stemCtrl, origin);
+                        const taper0 = 1.0 - t0 * 0.45;
+                        const taper1 = 1.0 - t1 * 0.45;
+
+                        const gMix0 = Math.pow(t0, 2.0);
+                        const gMix1 = Math.pow(t1, 2.0);
+                        const col0 = [(0.22 + 0.42 * gMix0) * brightness, (0.50 + 0.22 * gMix0) * brightness, (0.24 + 0.08 * gMix0) * brightness, 0.72 * brightness];
+                        const col1 = [(0.22 + 0.42 * gMix1) * brightness, (0.50 + 0.22 * gMix1) * brightness, (0.24 + 0.08 * gMix1) * brightness, 0.72 * brightness];
+
+                        pushLineSegment(
+                            {
+                                basePos: [p0[0] + ox * taper0, p0[1], p0[2] + oz * taper0],
+                                localCoord: [0, 0, 0],
+                                color: col0,
+                                meta: [0.0, 1.0, scale, t0],
+                                rand: [0.5, 0.5, 0.5, 0.5],
+                                release: [-1, 0, 0, 0],
+                                origin,
+                                bloomOffset
+                            },
+                            {
+                                basePos: [p1[0] + ox * taper1, p1[1], p1[2] + oz * taper1],
+                                localCoord: [0, 0, 0],
+                                color: col1,
+                                meta: [0.0, 1.0, scale, t1],
+                                rand: [0.5, 0.5, 0.5, 0.5],
+                                release: [-1, 0, 0, 0],
+                                origin,
+                                bloomOffset
+                            }
+                        );
+                    }
+                }
+
+                // Titik pendar tebal di sepanjang batang
+                const stemGlowDots = isHero ? 85 : 32;
+                for (let i = 0; i < stemGlowDots; i++) {
+                    const t = i / (stemGlowDots - 1);
+                    const p = evalStemCurve(t, stemStart, stemCtrl, origin);
+                    const gMix = Math.pow(t, 2.0);
+                    pushVertex(pointStore, {
+                        basePos: [p[0], p[1], p[2]],
+                        localCoord: [0, 0, 0],
+                        color: [(0.24 + 0.42 * gMix) * brightness, (0.52 + 0.22 * gMix) * brightness, (0.26 + 0.08 * gMix) * brightness, 0.52 * brightness],
+                        meta: [0.0, (isHero ? 30.0 : 22.0) * scale * (1.0 - t * 0.25), scale, t],
+                        rand: [Math.random(), Math.random(), Math.random(), Math.random()],
+                        release: [-1, 0, 0, 0],
+                        origin,
+                        bloomOffset
+                    });
+                }
+
+                // B. Pusat bunga berpendar keemasan hangat
+                const coreCount = isHero ? 44 : 18;
+                for (let i = 0; i < coreCount; i++) {
+                    const u = Math.random() * 2 - 1;
+                    const th = Math.random() * Math.PI * 2;
+                    const rad = Math.cbrt(Math.random()) * 0.11 * scale;
+                    const s = Math.sqrt(Math.max(0, 1 - u * u));
+                    pushVertex(pointStore, {
+                        basePos: [rad * s * Math.cos(th), rad * u, rad * s * Math.sin(th)],
+                        localCoord: [0, 0, 0],
+                        color: [1.0 * brightness, 0.80 * brightness, 0.36 * brightness, 0.92 * brightness],
+                        meta: [1.0, (isHero ? 44.0 : 30.0) * scale, scale, 0.0],
+                        rand: [Math.random(), Math.random(), Math.random(), Math.random()],
+                        release: [-1, 0, 0, 0],
+                        origin,
+                        bloomOffset
+                    });
+                }
+
+                // C. Benih-benih pada Fibonacci sphere (tiap benih = garis tangkai + 8-12 helai payung bulu + titik pendar)
+                for (let i = 0; i < seedCount; i++) {
+                    const y = 1 - (i / Math.max(1, seedCount - 1)) * 2;
+                    const radiusAtY = Math.sqrt(Math.max(0, 1 - y * y));
+                    const theta = GOLDEN_ANGLE * i;
+                    const seedDir = [
+                        Math.cos(theta) * radiusAtY,
+                        y,
+                        Math.sin(theta) * radiusAtY
+                    ];
+
+                    const r1 = Math.random();
+                    const r2 = Math.random();
+                    const r3 = Math.random();
+                    const r4 = Math.random();
+
+                    // Benih tetap menempel di bunga sampai diketuk/diklik pengguna
+                    const autoDelay = -1.0;
+                    const defaultWind = [
+                        0.84 + (r2 - 0.5) * 0.32,
+                        0.68 + (r3 - 0.5) * 0.28,
+                        0.12 + (r4 - 0.5) * 0.34
+                    ];
+                    const seedRand = [r1, r2, r3, r4];
+                    const rel = [autoDelay, defaultWind[0], defaultWind[1], defaultWind[2]];
+
+                    const lineStartIdx = lineStore.basePos.length / 3;
+                    const pointStartIdx = pointStore.basePos.length / 3;
+
+                    // 1) Garis tangkai tipis dari pusat bunga (r = 0.06 -> 0.88)
+                    pushLineSegment(
+                        {
+                            basePos: seedDir,
+                            localCoord: [0, 0, 0.06],
+                            color: [1.0 * brightness, 0.82 * brightness, 0.40 * brightness, 0.82 * brightness],
+                            meta: [2.0, 1.0, scale, 0.0],
+                            rand: seedRand,
+                            release: rel,
+                            origin,
+                            bloomOffset
+                        },
+                        {
+                            basePos: seedDir,
+                            localCoord: [0, 0, 0.88],
+                            color: [0.94 * brightness, 0.96 * brightness, 1.0 * brightness, 0.72 * brightness],
+                            meta: [2.0, 1.0, scale, 0.0],
+                            rand: seedRand,
+                            release: rel,
+                            origin,
+                            bloomOffset
+                        }
+                    );
+
+                    // 2) Payung 8-12 helai bulu (gl.LINES) + titik pendar di ujung bulu
+                    for (let f = 0; f < filamentCount; f++) {
+                        const fAng = (f / filamentCount) * Math.PI * 2 + r2 * 0.9;
+                        const spread = 0.145 + (f % 2) * 0.025;
+                        const tipU = Math.cos(fAng) * spread;
+                        const tipV = Math.sin(fAng) * spread;
+                        const tipAlong = 1.01 + (f % 2) * 0.035;
+
+                        pushLineSegment(
+                            {
+                                basePos: seedDir,
+                                localCoord: [0, 0, 0.88],
+                                color: [0.94 * brightness, 0.97 * brightness, 1.0 * brightness, 0.76 * brightness],
+                                meta: [2.0, 1.0, scale, 0.0],
+                                rand: seedRand,
+                                release: rel,
+                                origin,
+                                bloomOffset
+                            },
+                            {
+                                basePos: seedDir,
+                                localCoord: [tipU, tipV, tipAlong],
+                                color: [0.96 * brightness, 0.98 * brightness, 1.0 * brightness, 0.54 * brightness],
+                                meta: [2.0, 1.0, scale, 0.0],
+                                rand: seedRand,
+                                release: rel,
+                                origin,
+                                bloomOffset
+                            }
+                        );
+
+                        // Titik pendar di ujung helai payung (lebih rapat di bunga dekat, hemat di bunga jauh)
+                        if (isHero ? (f % 2 === 0) : (scale > 0.5 && f % 3 === 0)) {
+                            pushVertex(pointStore, {
+                                basePos: seedDir,
+                                localCoord: [tipU, tipV, tipAlong],
+                                color: [0.96 * brightness, 0.98 * brightness, 1.0 * brightness, 0.68 * brightness],
+                                meta: [2.0, (isHero ? 15.0 : 12.0) * scale, scale, 0.0],
+                                rand: seedRand,
+                                release: rel,
+                                origin,
+                                bloomOffset
+                            });
+                        }
+                    }
+
+                    // Titik pendar utama di simpul ujung tangkai benih
+                    pushVertex(pointStore, {
+                        basePos: seedDir,
+                        localCoord: [0, 0, 0.89],
+                        color: [1.0 * brightness, 0.95 * brightness, 0.88 * brightness, 0.85 * brightness],
+                        meta: [2.0, (isHero ? 18.5 : 15.0) * scale, scale, 0.0],
+                        rand: seedRand,
+                        release: rel,
+                        origin,
+                        bloomOffset
+                    });
+
+                    const lineEndIdx = lineStore.basePos.length / 3;
+                    const pointEndIdx = pointStore.basePos.length / 3;
+
+                    flowerData.seeds.push({
+                        dir: seedDir,
+                        rand: seedRand,
+                        lineStart: lineStartIdx,
+                        lineEnd: lineEndIdx,
+                        pointStart: pointStartIdx,
+                        pointEnd: pointEndIdx,
+                        defaultRelease: rel
+                    });
+                }
+
+                flowers.push(flowerData);
+            }
+
+            // Daftar 11 dandelion berkumpul rimbun di tengah (pas di layar HP & laptop)
+            const FLOWER_SPECS = [
+                // 1 Bunga utama di tengah depan
+                { x:  0.00, y:  0.44, z:  0.45, stemBaseY: -3.35, curve: -0.08, scale: 0.96, seeds: 270, fil: 10, delay: 0.0,  bright: 1.00, hero: true },
+
+                // Kelompok dekat-menengah mengitari bunga utama di tengah
+                { x: -0.78, y: -0.28, z:  0.12, stemBaseY: -3.40, curve: -0.14, scale: 0.64, seeds: 110, fil: 10, delay: 0.70, bright: 0.88, hero: false },
+                { x:  0.80, y: -0.20, z:  0.08, stemBaseY: -3.40, curve:  0.14, scale: 0.66, seeds: 110, fil: 10, delay: 1.15, bright: 0.88, hero: false },
+                { x: -0.42, y: -0.88, z:  0.68, stemBaseY: -3.45, curve: -0.08, scale: 0.52, seeds: 90,  fil: 9,  delay: 1.60, bright: 0.92, hero: false },
+                { x:  0.46, y: -0.84, z:  0.64, stemBaseY: -3.45, curve:  0.08, scale: 0.50, seeds: 88,  fil: 9,  delay: 2.00, bright: 0.92, hero: false },
+
+                // Kelompok belakang tepat di belakang rumpun tengah
+                { x: -0.88, y:  0.58, z: -1.65, stemBaseY: -3.55, curve: -0.15, scale: 0.48, seeds: 64,  fil: 8,  delay: 1.40, bright: 0.64, hero: false },
+                { x:  0.90, y:  0.64, z: -1.80, stemBaseY: -3.55, curve:  0.15, scale: 0.46, seeds: 62,  fil: 8,  delay: 1.85, bright: 0.62, hero: false },
+                { x: -0.52, y:  1.05, z: -2.95, stemBaseY: -3.60, curve: -0.10, scale: 0.40, seeds: 48,  fil: 8,  delay: 2.35, bright: 0.52, hero: false },
+                { x:  0.56, y:  1.00, z: -3.15, stemBaseY: -3.60, curve:  0.10, scale: 0.38, seeds: 46,  fil: 8,  delay: 2.75, bright: 0.50, hero: false },
+                { x: -1.04, y:  0.08, z: -2.35, stemBaseY: -3.55, curve: -0.16, scale: 0.42, seeds: 50,  fil: 8,  delay: 3.10, bright: 0.55, hero: false },
+                { x:  1.04, y:  0.14, z: -2.50, stemBaseY: -3.55, curve:  0.16, scale: 0.42, seeds: 50,  fil: 8,  delay: 3.45, bright: 0.54, hero: false }
+            ];
+
+            for (const sp of FLOWER_SPECS) {
+                const origin = [sp.x, sp.y, sp.z];
+                const stemLen = sp.y - sp.stemBaseY;
+                const stemStart = [sp.x * 0.42 + sp.curve * 0.2, sp.stemBaseY, sp.z];
+                const stemCtrl = [sp.x * 0.72 + sp.curve, sp.y - stemLen * 0.48, sp.z + 0.04];
+                buildDandelion({
+                    origin,
+                    stemStart,
+                    stemCtrl,
+                    scale: sp.scale,
+                    seedCount: sp.seeds,
+                    filamentCount: sp.fil,
+                    bloomOffset: sp.delay,
+                    brightness: sp.bright,
+                    isHero: sp.hero
+                });
+            }
+
+            // D. Rumput cahaya rimbun di bagian bawah ladang (berrumpun & berlapis depan-belakang)
+            const GRASS_TUFTS = 240;
+            const BLADES_PER_TUFT = 4;
+            for (let tIdx = 0; tIdx < GRASS_TUFTS; tIdx++) {
+                // Konsentrasi lebih padat di tengah untuk HP, tapi tetap melebar sampai pinggir layar laptop
+                const isCenterFocus = tIdx < 165;
+                const tx = isCenterFocus
+                    ? (Math.random() - 0.5) * 4.8
+                    : (Math.random() - 0.5) * 11.2;
+                const tz = 1.35 - Math.random() * 5.2;
+                const depthFactor = Math.max(0.45, Math.min(1.0, (tz + 4.2) / 5.4));
+                const tuftBaseY = -3.75 + Math.random() * 1.45 - (1.0 - depthFactor) * 0.15;
+
+                for (let b = 0; b < BLADES_PER_TUFT; b++) {
+                    const gx = tx + (Math.random() - 0.5) * 0.22;
+                    const gz = tz + (Math.random() - 0.5) * 0.22;
+                    const baseY = tuftBaseY + (Math.random() - 0.5) * 0.12;
+                    const bladeH = (0.48 + Math.random() * 1.02) * (0.76 + 0.34 * depthFactor);
+                    const lean = (Math.random() - 0.5) * 0.56 + (b - 1.5) * 0.08;
+                    const segs = 4;
+                    const rand = [Math.random(), Math.random(), Math.random(), Math.random()];
+                    const warmTip = Math.random() > 0.62;
+
+                    for (let s = 0; s < segs; s++) {
+                        const t0 = s / segs;
+                        const t1 = (s + 1) / segs;
+                        const x0 = gx + lean * t0 * t0;
+                        const x1 = gx + lean * t1 * t1;
+                        const y0 = baseY + bladeH * t0;
+                        const y1 = baseY + bladeH * t1;
+                        const z0 = gz + Math.sin(t0 * 1.6) * 0.05;
+                        const z1 = gz + Math.sin(t1 * 1.6) * 0.05;
+
+                        const bright = (0.58 + 0.45 * depthFactor);
+                        const c0 = [
+                            (0.15 + 0.24 * t0) * bright,
+                            (0.42 + 0.26 * t0) * bright,
+                            (0.20 + 0.10 * t0) * bright,
+                            (0.44 + 0.36 * (1 - t0 * 0.25)) * bright
+                        ];
+                        const c1 = [
+                            (0.15 + (warmTip ? 0.42 : 0.24) * t1) * bright,
+                            (0.42 + 0.28 * t1) * bright,
+                            (0.20 + 0.10 * t1) * bright,
+                            (0.44 + 0.36 * (1 - t1 * 0.25)) * bright
+                        ];
+
+                        pushLineSegment(
+                            {
+                                basePos: [x0, y0, z0],
+                                localCoord: [0, 0, 0],
+                                color: c0,
+                                meta: [5.0, 1.0, 1.0, t0],
+                                rand,
+                                release: [-1, 0, 0, 0],
+                                origin: [0, 0, 0],
+                                bloomOffset: 0
+                            },
+                            {
+                                basePos: [x1, y1, z1],
+                                localCoord: [0, 0, 0],
+                                color: c1,
+                                meta: [5.0, 1.0, 1.0, t1],
+                                rand,
+                                release: [-1, 0, 0, 0],
+                                origin: [0, 0, 0],
+                                bloomOffset: 0
+                            }
+                        );
+                    }
+
+                    // Titik embun/pendar di ujung helai rumput
+                    if (b % 2 === 0) {
+                        const tipX = gx + lean;
+                        const tipY = baseY + bladeH;
+                        const bright = 0.58 + 0.45 * depthFactor;
+                        pushVertex(pointStore, {
+                            basePos: [tipX, tipY, gz],
+                            localCoord: [0, 0, 0],
+                            color: [
+                                (warmTip ? 0.68 : 0.36) * bright,
+                                0.78 * bright,
+                                0.38 * bright,
+                                0.56 * bright
+                            ],
+                            meta: [5.0, 13.0 + Math.random() * 11.0, 1.0, 1.0],
+                            rand,
+                            release: [-1, 0, 0, 0],
+                            origin: [0, 0, 0],
+                            bloomOffset: 0
+                        });
+                    }
+                }
+
+                // Pendar lembut dasar tanah di tiap rumpun supaya bagian bawah tidak kosong
+                pushVertex(pointStore, {
+                    basePos: [tx, tuftBaseY + 0.15, tz],
+                    localCoord: [0, 0, 0],
+                    color: [0.16 * depthFactor, 0.44 * depthFactor, 0.22 * depthFactor, 0.22 * depthFactor],
+                    meta: [5.0, 34.0 + Math.random() * 20.0, 1.0, 0.15],
+                    rand: [Math.random(), Math.random(), Math.random(), Math.random()],
+                    release: [-1, 0, 0, 0],
+                    origin: [0, 0, 0],
+                    bloomOffset: 0
+                });
+            }
+
+            // E. Bintang-bintang berkelap-kelip di langit atas & latar
+            const STAR_COUNT = 220;
+            for (let i = 0; i < STAR_COUNT; i++) {
+                // Sebagian besar terkumpul di langit atas (y: 0.9 s/d 5.4), sisanya menyebar
+                const inUpperSky = i < 165;
+                const sx = (Math.random() - 0.5) * 16.0;
+                const sy = inUpperSky
+                    ? 0.95 + Math.random() * 4.5
+                    : -0.4 + Math.random() * 1.6;
+                const sz = -3.8 - Math.random() * 7.5;
+
+                const huePick = Math.random();
+                let sr = 0.88, sg = 0.94, sb = 1.0;
+                if (huePick < 0.28) {
+                    sr = 1.0; sg = 0.88; sb = 0.62; // Bintang keemasan hangat
+                } else if (huePick < 0.52) {
+                    sr = 0.76; sg = 0.88; sb = 1.0; // Bintang biru pucat
+                }
+
+                const isBrightStar = i % 11 === 0;
+                const starSize = isBrightStar ? (26.0 + Math.random() * 14.0) : (8.0 + Math.random() * 12.0);
+                const starAlpha = isBrightStar ? 0.92 : (0.45 + Math.random() * 0.42);
+                const rand = [Math.random(), Math.random(), Math.random(), Math.random()];
+
+                pushVertex(pointStore, {
+                    basePos: [sx, sy, sz],
+                    localCoord: [0, 0, 0],
+                    color: [sr, sg, sb, starAlpha],
+                    meta: [6.0, starSize, 1.0, 0.0],
+                    rand,
+                    release: [-1, 0, 0, 0],
+                    origin: [0, 0, 0],
+                    bloomOffset: 0
+                });
+
+                // Kilau silang tipis (gl.LINES) untuk bintang-bintang paling terang
+                if (isBrightStar) {
+                    const rayLen = 0.09 + Math.random() * 0.08;
+                    const offsets = [
+                        [-rayLen, 0, 0, rayLen, 0, 0],
+                        [0, -rayLen, 0, 0, rayLen, 0]
+                    ];
+                    for (const off of offsets) {
+                        pushLineSegment(
+                            {
+                                basePos: [sx, sy, sz],
+                                localCoord: [off[0], off[1], off[2]],
+                                color: [sr, sg, sb, 0.42],
+                                meta: [6.0, 1.0, 1.0, 0.0],
+                                rand,
+                                release: [-1, 0, 0, 0],
+                                origin: [0, 0, 0],
+                                bloomOffset: 0
+                            },
+                            {
+                                basePos: [sx, sy, sz],
+                                localCoord: [off[3], off[4], off[5]],
+                                color: [sr, sg, sb, 0.42],
+                                meta: [6.0, 1.0, 1.0, 0.0],
+                                rand,
+                                release: [-1, 0, 0, 0],
+                                origin: [0, 0, 0],
+                                bloomOffset: 0
+                            }
+                        );
+                    }
+                }
+            }
+
+            // F. Kembang api di langit atas (meluncur -> mekar berkilau -> berulang bergantian)
+            const FIREWORK_SPECS = [
+                { x: -1.15, y: 2.55, z: -5.2, scale: 0.92, delay: 0.7,  period: 7.4, color: [1.00, 0.84, 0.46], sub: [1.00, 0.95, 0.80] },
+                { x:  1.25, y: 2.80, z: -5.8, scale: 0.98, delay: 2.2,  period: 7.8, color: [1.00, 0.68, 0.76], sub: [1.00, 0.90, 0.94] },
+                { x:  0.10, y: 3.15, z: -6.4, scale: 1.05, delay: 3.7,  period: 8.2, color: [0.76, 0.92, 1.00], sub: [1.00, 0.96, 0.85] },
+                { x: -1.65, y: 2.15, z: -5.5, scale: 0.82, delay: 5.0,  period: 7.6, color: [1.00, 0.78, 0.54], sub: [1.00, 0.94, 0.82] },
+                { x:  1.65, y: 2.10, z: -5.6, scale: 0.84, delay: 6.3,  period: 8.0, color: [0.88, 0.82, 1.00], sub: [1.00, 0.96, 1.00] },
+                { x: -2.95, y: 2.35, z: -6.2, scale: 0.88, delay: 1.5,  period: 8.4, color: [1.00, 0.86, 0.52], sub: [1.00, 0.96, 0.84] },
+                { x:  3.05, y: 2.45, z: -6.5, scale: 0.88, delay: 4.4,  period: 8.6, color: [0.78, 0.94, 1.00], sub: [0.96, 0.98, 1.00] },
+                { x: -0.35, y: 2.30, z: -6.8, scale: 0.78, delay: 5.6,  period: 7.5, color: [1.00, 0.74, 0.62], sub: [1.00, 0.92, 0.78] }
+            ];
+
+            for (const fw of FIREWORK_SPECS) {
+                const origin = [fw.x, fw.y, fw.z];
+                const launchOffset = [(Math.random() - 0.5) * 0.35, -2.35, 0.0];
+                const fwRelease = [fw.period, launchOffset[0], launchOffset[1], launchOffset[2]];
+                const fwRand = [Math.random(), Math.random(), Math.random(), Math.random()];
+
+                // 1) Roket naik (kepala titik + jejak garis tipis)
+                pushVertex(pointStore, {
+                    basePos: [0, 0, 0],
+                    localCoord: [0.0, 0, 0],
+                    color: [1.0, 0.92, 0.68, 0.95],
+                    meta: [7.0, 22.0 * fw.scale, fw.scale, 0.0],
+                    rand: fwRand,
+                    release: fwRelease,
+                    origin,
+                    bloomOffset: fw.delay
+                });
+
+                pushLineSegment(
+                    {
+                        basePos: [0, 0, 0],
+                        localCoord: [0.0, 0, 0],
+                        color: [1.0, 0.88, 0.58, 0.78],
+                        meta: [7.0, 1.0, fw.scale, 0.0],
+                        rand: fwRand,
+                        release: fwRelease,
+                        origin,
+                        bloomOffset: fw.delay
+                    },
+                    {
+                        basePos: [0, 0, 0],
+                        localCoord: [0.16, 0, 0],
+                        color: [1.0, 0.72, 0.38, 0.12],
+                        meta: [7.0, 1.0, fw.scale, 0.0],
+                        rand: fwRand,
+                        release: fwRelease,
+                        origin,
+                        bloomOffset: fw.delay
+                    }
+                );
+
+                // 2) Kilatan pusat ledakan
+                pushVertex(pointStore, {
+                    basePos: [0, 0, 0],
+                    localCoord: [0, 0, 0],
+                    color: [fw.sub[0], fw.sub[1], fw.sub[2], 0.85],
+                    meta: [7.0, 68.0 * fw.scale, fw.scale, 2.0],
+                    rand: fwRand,
+                    release: fwRelease,
+                    origin,
+                    bloomOffset: fw.delay
+                });
+
+                // 3) Percikan bola ledakan (56 helai garis + titik pendar per kembang api)
+                const SPARK_COUNT = 56;
+                for (let i = 0; i < SPARK_COUNT; i++) {
+                    const y = 1 - (i / (SPARK_COUNT - 1)) * 2;
+                    const radY = Math.sqrt(Math.max(0, 1 - y * y));
+                    const th = GOLDEN_ANGLE * i + fw.delay;
+                    const dir = [
+                        Math.cos(th) * radY + (Math.random() - 0.5) * 0.12,
+                        y + (Math.random() - 0.5) * 0.12,
+                        Math.sin(th) * radY + (Math.random() - 0.5) * 0.12
+                    ];
+                    const dLen = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+                    dir[0] /= dLen; dir[1] /= dLen; dir[2] /= dLen;
+
+                    const isInner = i % 3 === 0;
+                    const speedMul = isInner ? (0.48 + Math.random() * 0.22) : (0.82 + Math.random() * 0.34);
+                    const col = isInner ? fw.sub : fw.color;
+                    const sRand = [Math.random(), Math.random(), Math.random(), Math.random()];
+
+                    // Garis jejak percikan
+                    pushLineSegment(
+                        {
+                            basePos: dir,
+                            localCoord: [speedMul, 0.0, 0],
+                            color: [col[0], col[1], col[2], 0.88],
+                            meta: [7.0, 1.0, fw.scale, 1.0],
+                            rand: sRand,
+                            release: fwRelease,
+                            origin,
+                            bloomOffset: fw.delay
+                        },
+                        {
+                            basePos: dir,
+                            localCoord: [speedMul, 0.15, 0],
+                            color: [col[0], col[1], col[2], 0.16],
+                            meta: [7.0, 1.0, fw.scale, 1.0],
+                            rand: sRand,
+                            release: fwRelease,
+                            origin,
+                            bloomOffset: fw.delay
+                        }
+                    );
+
+                    // Titik cahaya di ujung tiap percikan
+                    pushVertex(pointStore, {
+                        basePos: dir,
+                        localCoord: [speedMul, 0.0, 0],
+                        color: [col[0], col[1], col[2], 0.95],
+                        meta: [7.0, (isInner ? 18.0 : 24.0) * fw.scale, fw.scale, 1.0],
+                        rand: sRand,
+                        release: fwRelease,
+                        origin,
+                        bloomOffset: fw.delay
+                    });
+                }
+            }
+
+            // D. Sulur cahaya tipis memanjang ke atas di latar belakang
+            const TENDRIL_COUNT = 18;
+            for (let tIdx = 0; tIdx < TENDRIL_COUNT; tIdx++) {
+                const baseX = -5.2 + (tIdx / (TENDRIL_COUNT - 1)) * 10.4 + (Math.random() - 0.5) * 0.5;
+                const baseZ = -2.0 - Math.random() * 4.5;
+                const startY = -2.7 - Math.random() * 0.6;
+                const totalH = 4.2 + Math.random() * 2.4;
+                const segs = 26;
+                const bend = (Math.random() - 0.5) * 0.65;
+                const rand = [Math.random(), Math.random(), Math.random(), Math.random()];
+                const warmTendril = tIdx % 3 === 0;
+
+                for (let s = 0; s < segs; s++) {
+                    const p0 = s / segs;
+                    const p1 = (s + 1) / segs;
+                    const x0 = baseX + Math.sin(p0 * Math.PI * 1.6 + tIdx) * bend;
+                    const x1 = baseX + Math.sin(p1 * Math.PI * 1.6 + tIdx) * bend;
+                    const y0 = startY + p0 * totalH;
+                    const y1 = startY + p1 * totalH;
+
+                    const fade0 = Math.sin(p0 * Math.PI) * 0.28;
+                    const fade1 = Math.sin(p1 * Math.PI) * 0.28;
+                    const rgb = warmTendril ? [0.95, 0.82, 0.52] : [0.58, 0.78, 0.96];
+
+                    pushLineSegment(
+                        {
+                            basePos: [x0, y0, baseZ],
+                            localCoord: [0, 0, 0],
+                            color: [rgb[0], rgb[1], rgb[2], fade0],
+                            meta: [4.0, 1.0, 1.0, p0],
+                            rand,
+                            release: [-1, 0, 0, 0],
+                            origin: [0, 0, 0],
+                            bloomOffset: 0
+                        },
+                        {
+                            basePos: [x1, y1, baseZ],
+                            localCoord: [0, 0, 0],
+                            color: [rgb[0], rgb[1], rgb[2], fade1],
+                            meta: [4.0, 1.0, 1.0, p1],
+                            rand,
+                            release: [-1, 0, 0, 0],
+                            origin: [0, 0, 0],
+                            bloomOffset: 0
+                        }
+                    );
+                }
+            }
+
+            // E. Debu cahaya melayang di seluruh ladang
+            const DUST_COUNT = 220;
+            for (let i = 0; i < DUST_COUNT; i++) {
+                const warm = Math.random() > 0.45;
+                pushVertex(pointStore, {
+                    basePos: [
+                        (Math.random() - 0.5) * 11.0,
+                        (Math.random() - 0.5) * 5.6,
+                        (Math.random() - 0.5) * 7.5 - 1.2
+                    ],
+                    localCoord: [0, 0, 0],
+                    color: warm ? [1.0, 0.84, 0.48, 0.56] : [0.84, 0.92, 1.0, 0.48],
+                    meta: [3.0, 9.0 + Math.random() * 13.0, 1.0, 0.0],
+                    rand: [Math.random(), Math.random(), Math.random(), Math.random()],
+                    release: [-1, 0, 0, 0],
+                    origin: [0, 0, 0],
+                    bloomOffset: 0
+                });
+            }
+
+            // =========================================================================
+            // 5. UPLOAD BUFFER GPU (UNTUK PASS gl.LINES DAN PASS gl.POINTS)
+            // =========================================================================
+            function uploadStore(store) {
+                const mk = (arr, size, usage) => {
+                    const buf = gl.createBuffer();
+                    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+                    const typed = new Float32Array(arr);
+                    gl.bufferData(gl.ARRAY_BUFFER, typed, usage || gl.STATIC_DRAW);
+                    return { buf, size, typed };
+                };
+                return {
+                    count: store.basePos.length / 3,
+                    basePos: mk(store.basePos, 3),
+                    localCoord: mk(store.localCoord, 3),
+                    color: mk(store.color, 4),
+                    meta: mk(store.meta, 4),
+                    seedRand: mk(store.seedRand, 4),
+                    release: mk(store.release, 4, gl.DYNAMIC_DRAW),
+                    origin: mk(store.origin, 3),
+                    bloomOffset: mk(store.bloomOffset, 1)
+                };
+            }
+
+            const gpuLines = uploadStore(lineStore);
+            const gpuPoints = uploadStore(pointStore);
+
+            const attribLocs = {
+                aBasePos: gl.getAttribLocation(program, 'aBasePos'),
+                aLocalCoord: gl.getAttribLocation(program, 'aLocalCoord'),
+                aColor: gl.getAttribLocation(program, 'aColor'),
+                aMeta: gl.getAttribLocation(program, 'aMeta'),
+                aSeedRand: gl.getAttribLocation(program, 'aSeedRand'),
+                aRelease: gl.getAttribLocation(program, 'aRelease'),
+                aFlowerOrigin: gl.getAttribLocation(program, 'aFlowerOrigin'),
+                aBloomOffset: gl.getAttribLocation(program, 'aBloomOffset')
+            };
+
+            function bindStoreAttributes(gpuStore) {
+                const bind = (loc, bufObj) => {
+                    if (loc < 0) return;
+                    gl.bindBuffer(gl.ARRAY_BUFFER, bufObj.buf);
+                    gl.enableVertexAttribArray(loc);
+                    gl.vertexAttribPointer(loc, bufObj.size, gl.FLOAT, false, 0, 0);
+                };
+                bind(attribLocs.aBasePos, gpuStore.basePos);
+                bind(attribLocs.aLocalCoord, gpuStore.localCoord);
+                bind(attribLocs.aColor, gpuStore.color);
+                bind(attribLocs.aMeta, gpuStore.meta);
+                bind(attribLocs.aSeedRand, gpuStore.seedRand);
+                bind(attribLocs.aRelease, gpuStore.release);
+                bind(attribLocs.aFlowerOrigin, gpuStore.origin);
+                bind(attribLocs.aBloomOffset, gpuStore.bloomOffset);
+            }
+
+            const uProjLoc = gl.getUniformLocation(program, 'uProj');
+            const uViewLoc = gl.getUniformLocation(program, 'uView');
+            const uTimeLoc = gl.getUniformLocation(program, 'uTime');
+            const uPixelRatioLoc = gl.getUniformLocation(program, 'uPixelRatio');
+            const uScaleAdjustLoc = gl.getUniformLocation(program, 'uScaleAdjust');
+            const uIsLineLoc = gl.getUniformLocation(program, 'uIsLine');
+
+            // =========================================================================
+            // 6. MATRIKS KAMERA & PROYEKSI RESPONSIF
+            // =========================================================================
+            function perspectiveMatrix(fovRad, aspect, near, far) {
+                const f = 1.0 / Math.tan(fovRad / 2);
+                const nf = 1 / (near - far);
+                return new Float32Array([
+                    f / aspect, 0, 0, 0,
+                    0, f, 0, 0,
+                    0, 0, (far + near) * nf, -1,
+                    0, 0, 2 * far * near * nf, 0
+                ]);
+            }
+
+            function lookAtMatrix(eye, target, up) {
+                let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+                let len = Math.hypot(zx, zy, zz) || 1;
+                zx /= len; zy /= len; zz /= len;
+
+                let xx = up[1] * zz - up[2] * zy;
+                let xy = up[2] * zx - up[0] * zz;
+                let xz = up[0] * zy - up[1] * zx;
+                len = Math.hypot(xx, xy, xz) || 1;
+                xx /= len; xy /= len; xz /= len;
+
+                const yx = zy * xz - zz * xy;
+                const yy = zz * xx - zx * xz;
+                const yz = zx * xy - zy * xx;
+
+                return new Float32Array([
+                    xx, yx, zx, 0,
+                    xy, yy, zy, 0,
+                    xz, yz, zz, 0,
+                    -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+                    -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+                    -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+                    1
+                ]);
+            }
+
+            function invertMat4(m) {
+                const out = new Float32Array(16);
+                const m00 = m[0], m01 = m[1], m02 = m[2], m03 = m[3];
+                const m10 = m[4], m11 = m[5], m12 = m[6], m13 = m[7];
+                const m20 = m[8], m21 = m[9], m22 = m[10], m23 = m[11];
+                const m30 = m[12], m31 = m[13], m32 = m[14], m33 = m[15];
+
+                const b00 = m00 * m11 - m01 * m10;
+                const b01 = m00 * m12 - m02 * m10;
+                const b02 = m00 * m13 - m03 * m10;
+                const b03 = m01 * m12 - m02 * m11;
+                const b04 = m01 * m13 - m03 * m11;
+                const b05 = m02 * m13 - m03 * m12;
+                const b06 = m20 * m31 - m21 * m30;
+                const b07 = m20 * m32 - m22 * m30;
+                const b08 = m20 * m33 - m23 * m30;
+                const b09 = m21 * m32 - m22 * m31;
+                const b10 = m21 * m33 - m23 * m31;
+                const b11 = m22 * m33 - m23 * m32;
+
+                let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+                if (!det) return null;
+                det = 1.0 / det;
+
+                out[0] = (m11 * b11 - m12 * b10 + m13 * b09) * det;
+                out[1] = (m02 * b10 - m01 * b11 - m03 * b09) * det;
+                out[2] = (m31 * b05 - m32 * b04 + m33 * b03) * det;
+                out[3] = (m22 * b04 - m21 * b05 - m23 * b03) * det;
+                out[4] = (m12 * b08 - m10 * b11 - m13 * b07) * det;
+                out[5] = (m00 * b11 - m02 * b08 + m03 * b07) * det;
+                out[6] = (m32 * b02 - m30 * b05 - m33 * b01) * det;
+                out[7] = (m20 * b05 - m22 * b02 + m23 * b01) * det;
+                out[8] = (m10 * b10 - m11 * b08 + m13 * b06) * det;
+                out[9] = (m01 * b08 - m00 * b10 - m03 * b06) * det;
+                out[10] = (m30 * b04 - m31 * b02 + m33 * b00) * det;
+                out[11] = (m21 * b02 - m20 * b04 - m23 * b00) * det;
+                out[12] = (m11 * b07 - m10 * b09 - m12 * b06) * det;
+                out[13] = (m00 * b09 - m01 * b07 + m02 * b06) * det;
+                out[14] = (m31 * b01 - m30 * b03 - m32 * b00) * det;
+                out[15] = (m20 * b03 - m21 * b01 + m22 * b00) * det;
+                return out;
+            }
+
+            function mulMat4Vec4(m, v) {
+                return [
+                    m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12] * v[3],
+                    m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13] * v[3],
+                    m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14] * v[3],
+                    m[3] * v[0] + m[7] * v[1] + m[11] * v[2] + m[15] * v[3]
+                ];
+            }
+
+            let width = 1, height = 1, pixelRatio = 1;
+            let camYaw = 0.04, camPitch = 0.08;
+            let targetYaw = 0.04, targetPitch = 0.08;
+            let camDist = 5.4;
+            let projMat = new Float32Array(16);
+            let viewMat = new Float32Array(16);
+            let eyePos = [0, 0, 5.4];
+            const TARGET_POS = [0.0, -0.32, -0.3];
+
+            function resize() {
+                // Batasi devicePixelRatio maksimal 2
+                pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+                width = window.innerWidth;
+                height = window.innerHeight;
+                canvas.width = Math.floor(width * pixelRatio);
+                canvas.height = Math.floor(height * pixelRatio);
+                gl.viewport(0, 0, canvas.width, canvas.height);
+
+                const aspect = width / Math.max(1, height);
+                const fov = (46 * Math.PI) / 180;
+                projMat = perspectiveMatrix(fov, aspect, 0.1, 50.0);
+
+                // Jarak responsif agar bunga utama, bintang, dan rumput pas di layar HP maupun laptop
+                const portraitPad = aspect < 1.0 ? 1.0 / Math.max(0.64, aspect * 1.28) : 1.0;
+                camDist = 5.1 * portraitPad;
+            }
+
+            window.addEventListener('resize', resize);
+            resize();
+
+            // =========================================================================
+            // 7. INTERAKSI: KLIK 1 BUNGA vs KLIK AREA KOSONG vs PUTAR KAMERA
+            // =========================================================================
+            let startTimeMs = performance.now();
+            let animTime = 0;
+
+            function getFlowerCenterAt(flower, t) {
+                const windPhase = flower.origin[0] * 1.15 + flower.origin[2] * 0.85;
+                const windX = Math.sin(t * 1.15 + windPhase) * 0.08 + Math.sin(t * 2.2 + windPhase * 1.6) * 0.024;
+                const windZ = Math.cos(t * 0.95 + windPhase * 1.1) * 0.05;
+                return [
+                    flower.origin[0] + windX * flower.scale,
+                    flower.origin[1],
+                    flower.origin[2] + windZ * flower.scale
+                ];
+            }
+
+            function writeSeedRelease(seed, rel) {
+                const lArr = gpuLines.release.typed;
+                for (let idx = seed.lineStart; idx < seed.lineEnd; idx++) {
+                    const o = idx * 4;
+                    lArr[o] = rel[0]; lArr[o + 1] = rel[1]; lArr[o + 2] = rel[2]; lArr[o + 3] = rel[3];
+                }
+                const pArr = gpuPoints.release.typed;
+                for (let idx = seed.pointStart; idx < seed.pointEnd; idx++) {
+                    const o = idx * 4;
+                    pArr[o] = rel[0]; pArr[o + 1] = rel[1]; pArr[o + 2] = rel[2]; pArr[o + 3] = rel[3];
+                }
+            }
+
+            function syncReleaseBuffers() {
+                gl.bindBuffer(gl.ARRAY_BUFFER, gpuLines.release.buf);
+                gl.bufferSubData(gl.ARRAY_BUFFER, 0, gpuLines.release.typed);
+                gl.bindBuffer(gl.ARRAY_BUFFER, gpuPoints.release.buf);
+                gl.bufferSubData(gl.ARRAY_BUFFER, 0, gpuPoints.release.typed);
+            }
+
+            function flowerHasRemainingSeeds(flower, t) {
+                const lArr = gpuLines.release.typed;
+                for (const seed of flower.seeds) {
+                    const rTime = lArr[seed.lineStart * 4];
+                    const life = 4.0 + seed.rand[3] * 2.0;
+                    if (rTime < 0 || t < rTime + life) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            function allFieldSeedsGone(t) {
+                for (const flower of flowers) {
+                    if (flowerHasRemainingSeeds(flower, t)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            function resetField() {
+                startTimeMs = performance.now();
+                animTime = 0;
+                for (const flower of flowers) {
+                    flower.blownByClick = false;
+                    flower.maxEndTime = 0;
+                    for (const seed of flower.seeds) {
+                        writeSeedRelease(seed, seed.defaultRelease);
+                    }
+                }
+                syncReleaseBuffers();
+            }
+
+            function screenToWorldRay(clientX, clientY) {
+                const ndcX = (clientX / width) * 2 - 1;
+                const ndcY = 1 - (clientY / height) * 2;
+                const invProj = invertMat4(projMat);
+                const invView = invertMat4(viewMat);
+                if (!invProj || !invView) return null;
+
+                const eye = mulMat4Vec4(invProj, [ndcX, ndcY, -1.0, 1.0]);
+                const rayWorld4 = mulMat4Vec4(invView, [eye[0], eye[1], -1.0, 0.0]);
+                const len = Math.hypot(rayWorld4[0], rayWorld4[1], rayWorld4[2]) || 1;
+                return [rayWorld4[0] / len, rayWorld4[1] / len, rayWorld4[2] / len];
+            }
+
+            // Tiup benih pada satu bunga dengan jeda rambat ~1 detik dari titik pukul
+            function blowSingleFlower(flower, center, hitPoint, baseFieldDelay, swipeBoost) {
+                const rad = flower.scale * 1.05;
+                let maxDist = 0.001;
+                const dists = new Float32Array(flower.seeds.length);
+
+                for (let i = 0; i < flower.seeds.length; i++) {
+                    const d = flower.seeds[i].dir;
+                    const sx = center[0] + d[0] * rad;
+                    const sy = center[1] + d[1] * rad;
+                    const sz = center[2] + d[2] * rad;
+                    const dist = Math.hypot(sx - hitPoint[0], sy - hitPoint[1], sz - hitPoint[2]);
+                    dists[i] = dist;
+                    if (dist > maxDist) maxDist = dist;
+                }
+
+                const lArr = gpuLines.release.typed;
+                for (let i = 0; i < flower.seeds.length; i++) {
+                    const seed = flower.seeds[i];
+                    const existing = lArr[seed.lineStart * 4];
+                    if (existing > 0 && animTime > existing) {
+                        continue;
+                    }
+
+                    const normDist = dists[i] / maxDist;
+                    const ripple = normDist * (baseFieldDelay > 0 ? 0.55 : 0.95) + seed.rand[0] * 0.08;
+                    const releaseTime = animTime + baseFieldDelay + ripple;
+
+                    const sx = center[0] + seed.dir[0] * rad;
+                    const sy = center[1] + seed.dir[1] * rad;
+                    const sz = center[2] + seed.dir[2] * rad;
+                    let awayX = sx - hitPoint[0];
+                    let awayY = sy - hitPoint[1];
+                    let awayZ = sz - hitPoint[2];
+                    const awayLen = Math.hypot(awayX, awayY, awayZ) || 1;
+                    awayX /= awayLen; awayY /= awayLen; awayZ /= awayLen;
+
+                    const bx = swipeBoost ? swipeBoost[0] : 0;
+                    const by = swipeBoost ? swipeBoost[1] : 0;
+
+                    let wx = awayX * 0.65 + 0.86 + bx + (seed.rand[1] - 0.5) * 0.45;
+                    let wy = awayY * 0.65 + 0.72 + by + (seed.rand[2] - 0.5) * 0.40;
+                    let wz = awayZ * 0.50 + 0.10 + (seed.rand[3] - 0.5) * 0.45;
+                    const wLen = Math.hypot(wx, wy, wz) || 1;
+                    wx /= wLen; wy /= wLen; wz /= wLen;
+
+                    writeSeedRelease(seed, [releaseTime, wx, wy, wz]);
+                }
+
+                flower.blownByClick = true;
+            }
+
+            function handleFieldTap(clientX, clientY, swipeBoost) {
+                if (animTime < 3.2) return;
+
+                if (allFieldSeedsGone(animTime)) {
+                    resetField();
+                    waBtn.classList.remove('is-visible');
+                    hintEl.textContent = 'Ketuk bunganya';
+                    hintEl.style.opacity = '0.85';
+                    return;
+                }
+
+                const rayDir = screenToWorldRay(clientX, clientY);
+                if (!rayDir) return;
+
+                // Cek apakah sinar klik mengenai salah satu kepala bunga yang masih punya benih
+                let bestFlower = null;
+                let bestCenter = null;
+                let bestHitPoint = null;
+                let bestCamDist = Infinity;
+
+                for (const flower of flowers) {
+                    const localT = Math.max(0, animTime - flower.bloomOffset);
+                    if (localT < 3.0) continue;
+                    if (!flowerHasRemainingSeeds(flower, animTime)) continue;
+
+                    const center = getFlowerCenterAt(flower, animTime);
+                    const radius = flower.scale * 1.15;
+
+                    const ocX = eyePos[0] - center[0];
+                    const ocY = eyePos[1] - center[1];
+                    const ocZ = eyePos[2] - center[2];
+                    const b = ocX * rayDir[0] + ocY * rayDir[1] + ocZ * rayDir[2];
+                    const c = ocX * ocX + ocY * ocY + ocZ * ocZ - radius * radius;
+                    const disc = b * b - c;
+
+                    if (disc >= 0) {
+                        const tHit = -b - Math.sqrt(disc);
+                        if (tHit > 0 && tHit < bestCamDist) {
+                            bestCamDist = tHit;
+                            bestFlower = flower;
+                            bestCenter = center;
+                            bestHitPoint = [
+                                eyePos[0] + rayDir[0] * tHit,
+                                eyePos[1] + rayDir[1] * tHit,
+                                eyePos[2] + rayDir[2] * tHit
+                            ];
+                        }
+                    }
+                }
+
+                if (bestFlower) {
+                    // Klik tepat pada satu bunga -> hanya meniup bunga tersebut
+                    blowSingleFlower(bestFlower, bestCenter, bestHitPoint, 0.0, swipeBoost);
+                    syncReleaseBuffers();
+                    hintEl.textContent = 'Ketuk Semua Bunganya';
+                    hintEl.style.opacity = '0.65';
+                } else {
+                    // Klik di area kosong -> meniup SEMUA bunga dengan efek gelombang merambat
+                    const planeT = -eyePos[2] / (Math.abs(rayDir[2]) > 0.05 ? rayDir[2] : -1);
+                    const clickWorld = [
+                        eyePos[0] + rayDir[0] * Math.max(1.5, planeT),
+                        eyePos[1] + rayDir[1] * Math.max(1.5, planeT),
+                        0.0
+                    ];
+
+                    let maxFieldDist = 0.001;
+                    const activeList = [];
+                    for (const flower of flowers) {
+                        const localT = Math.max(0, animTime - flower.bloomOffset);
+                        if (localT < 2.2) continue;
+                        if (!flowerHasRemainingSeeds(flower, animTime)) continue;
+
+                        const center = getFlowerCenterAt(flower, animTime);
+                        const fDist = Math.hypot(center[0] - clickWorld[0], center[1] - clickWorld[1], (center[2] - clickWorld[2]) * 0.45);
+                        if (fDist > maxFieldDist) maxFieldDist = fDist;
+                        activeList.push({ flower, center, fDist });
+                    }
+
+                    for (const item of activeList) {
+                        const waveDelay = (item.fDist / maxFieldDist) * 1.35;
+                        blowSingleFlower(item.flower, item.center, clickWorld, waveDelay, swipeBoost);
+                    }
+
+                    syncReleaseBuffers();
+                    hintEl.textContent = '';
+                    hintEl.style.opacity = '0.65';
+                }
+            }
+
+            // Penanganan pointer (geser = putar kamera, ketuk = tiup benih / tumbuh ulang)
+            let activePointerId = null;
+            let lastX = 0, lastY = 0;
+            let totalDragDist = 0;
+
+            canvas.addEventListener('pointerdown', (e) => {
+                if (activePointerId !== null) return;
+                activePointerId = e.pointerId;
+                canvas.setPointerCapture(e.pointerId);
+                lastX = e.clientX;
+                lastY = e.clientY;
+                totalDragDist = 0;
+            });
+
+            canvas.addEventListener('pointermove', (e) => {
+                if (e.pointerId !== activePointerId) return;
+
+                const dx = e.clientX - lastX;
+                const dy = e.clientY - lastY;
+
+                totalDragDist += Math.hypot(dx, dy);
+                targetYaw = Math.max(-0.85, Math.min(0.85, targetYaw - dx * 0.0055));
+                targetPitch = Math.max(-0.35, Math.min(0.65, targetPitch + dy * 0.0045));
+
+                lastX = e.clientX;
+                lastY = e.clientY;
+            });
+
+            function handlePointerEnd(e) {
+                if (e.pointerId !== activePointerId) return;
+                activePointerId = null;
+
+                // Hanya dianggap klik jika tidak sedang menggeser kamera
+                if (totalDragDist < 10) {
+                    handleFieldTap(e.clientX, e.clientY, null);
+                }
+            }
+
+            canvas.addEventListener('pointerup', handlePointerEnd);
+            canvas.addEventListener('pointercancel', () => {
+                activePointerId = null;
+            });
+
+            // =========================================================================
+            // 8. LOOP RENDER 60 FPS (DRAW gl.LINES LALU gl.POINTS)
+            // =========================================================================
+            function render(now) {
+                animTime = (now - startTimeMs) * 0.001;
+
+                // Interpolasi kamera halus
+                camYaw += (targetYaw - camYaw) * 0.1;
+                camPitch += (targetPitch - camPitch) * 0.1;
+
+                const cp = Math.cos(camPitch);
+                eyePos = [
+                    TARGET_POS[0] + Math.sin(camYaw) * cp * camDist,
+                    TARGET_POS[1] + Math.sin(camPitch) * camDist + 0.18,
+                    TARGET_POS[2] + Math.cos(camYaw) * cp * camDist
+                ];
+
+                viewMat = lookAtMatrix(eyePos, TARGET_POS, [0, 1, 0]);
+
+                if (animTime > 6.0 && allFieldSeedsGone(animTime)) {
+                    hintEl.textContent = '';
+                    hintEl.style.opacity = '0';
+                    waBtn.classList.add('is-visible');
+                } else if (waBtn.classList.contains('is-visible')) {
+                    waBtn.classList.remove('is-visible');
+                }
+
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                gl.uniformMatrix4fv(uProjLoc, false, projMat);
+                gl.uniformMatrix4fv(uViewLoc, false, viewMat);
+                gl.uniform1f(uTimeLoc, animTime);
+                gl.uniform1f(uPixelRatioLoc, pixelRatio);
+                gl.uniform1f(uScaleAdjustLoc, Math.min(1.2, Math.max(0.78, width / 900 + 0.55)));
+
+                // Pass 1: Garis tangkai benih, 8-12 helai payung bulu, batang tebal, sulur latar
+                bindStoreAttributes(gpuLines);
+                gl.uniform1f(uIsLineLoc, 1.0);
+                gl.drawArrays(gl.LINES, 0, gpuLines.count);
+
+                // Pass 2: Titik cahaya pendar (inti emas, ujung benih, batang, debu cahaya)
+                bindStoreAttributes(gpuPoints);
+                gl.uniform1f(uIsLineLoc, 0.0);
+                gl.drawArrays(gl.POINTS, 0, gpuPoints.count);
+
+                requestAnimationFrame(render);
+            }
+
+            requestAnimationFrame(render);
+        })();
+    </script>
+</body>
+</html>

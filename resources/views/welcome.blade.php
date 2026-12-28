@@ -426,14 +426,12 @@
                     </button>
 
                     <a
-                        href="https://wa.me/6281224581295?text=Halo%20ayang%2C%20aku%20udah%20maafin%20dan%20klik%20Yes%20nih.%20Yuk%20buka%20lembaran%20baru%20di%202027%20%F0%9F%A4%8D"
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        href="{{ asset('dandelion.html') }}"
                         class="btn btn-continue"
                         id="btnContinue"
                     >
                         <span>Lanjut</span>
-                        <span aria-hidden="true">💬</span>
+                        <span aria-hidden="true">✨</span>
                     </a>
                 </div>
             </footer>

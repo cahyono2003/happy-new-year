@@ -21,7 +21,7 @@ class ExampleTest extends TestCase
             ->assertSee('images/sticker-bear.gif', false)
             ->assertSee('images/sticker-peek.gif', false)
             ->assertSee('images/sticker-hug.gif', false)
-            ->assertSee('https://wa.me/6281224581295', false)
+            ->assertSee('dandelion.html', false)
             ->assertSee('Yes')
             ->assertSee('No');
     }
