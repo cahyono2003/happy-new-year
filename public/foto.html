@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <title>ASCII Art Portrait</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html,
+        body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #07060a;
+            touch-action: manipulation;
+            user-select: none;
+            cursor: pointer;
+        }
+
+        canvas#stageCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .page-fade {
+            position: fixed;
+            inset: 0;
+            background: #07060a;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.85s ease;
+            z-index: 40;
+        }
+
+        .page-fade.is-dark {
+            opacity: 1;
+        }
+
+        /* Teks petunjuk untuk ketuk foto agar berubah */
+        .tap-hint {
+            position: fixed;
+            left: 50%;
+            bottom: max(22px, env(safe-area-inset-bottom));
+            transform: translateX(-50%) translateY(6px);
+            max-width: calc(100vw - 28px);
+            padding: 8px 16px;
+            border-radius: 999px;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            font-size: clamp(12px, 3.2vw, 13.5px);
+            font-weight: 500;
+            letter-spacing: 0.015em;
+            text-align: center;
+            color: rgba(255, 240, 220, 0.9);
+            background: rgba(16, 12, 14, 0.72);
+            border: 1px solid rgba(255, 214, 165, 0.24);
+            backdrop-filter: blur(8px);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.45s ease, transform 0.45s ease;
+            z-index: 20;
+            white-space: nowrap;
+        }
+
+        .tap-hint.is-visible {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+        }
+
+        /* Tombol lanjut di foto terakhir */
+        .next-btn {
+            position: fixed;
+            left: 50%;
+            bottom: max(24px, env(safe-area-inset-bottom));
+            transform: translateX(-50%) translateY(12px);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 12px 28px;
+            border-radius: 999px;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            font-size: 14px;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+            text-decoration: none;
+            color: #241307;
+            background: linear-gradient(135deg, #ffe39c 0%, #ffb46e 55%, #ff8874 100%);
+            box-shadow:
+                0 10px 28px rgba(255, 168, 108, 0.42),
+                0 0 0 1px rgba(255, 240, 200, 0.45),
+                inset 0 1px 0 rgba(255, 255, 255, 0.65);
+            white-space: nowrap;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.5s ease, transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+            z-index: 25;
+            cursor: pointer;
+        }
+
+        .next-btn.is-visible {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+            pointer-events: auto;
+        }
+
+        .next-btn:active {
+            transform: translateX(-50%) scale(0.96);
+        }
+
+        .error-box {
+            position: fixed;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            max-width: min(420px, calc(100vw - 32px));
+            padding: 16px 20px;
+            border-radius: 14px;
+            background: rgba(24, 14, 14, 0.92);
+            border: 1px solid rgba(255, 160, 140, 0.35);
+            color: #ffece6;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            font-size: 13.5px;
+            line-height: 1.5;
+            text-align: center;
+            display: none;
+            z-index: 50;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="stageCanvas"></canvas>
+    <div class="tap-hint" id="tapHint">Ketuk fotonya biar berubah</div>
+    <a
+        href="https://wa.me/6281224581295"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="next-btn"
+        id="nextBtn"
+    >Klik Untuk Lanjut</a>
+    <div class="page-fade" id="pageFade"></div>
+    <div class="error-box" id="errorBox"></div>
+
+    <script>
+        (function () {
+            'use strict';
+
+            const PHOTO_LIST = [
+                'foto.jpg',
+                'foto2.jpg',
+                'foto3.jpg',
+                'foto4.jpg',
+                'foto5.jpg'
+            ];
+
+            const FIRST_REVEAL_DURATION = 4.2;
+            const NEXT_REVEAL_DURATION = 3.2;
+            const ASCII_RAMP = ' .:-=+*o#%@';
+            const GRID_COLS = 150;
+
+            const stageCanvas = document.getElementById('stageCanvas');
+            const stageCtx = stageCanvas.getContext('2d', { alpha: false });
+            const tapHint = document.getElementById('tapHint');
+            const nextBtn = document.getElementById('nextBtn');
+            const pageFade = document.getElementById('pageFade');
+            const errorBox = document.getElementById('errorBox');
+
+            function makeCanvas(w, h) {
+                const c = document.createElement('canvas');
+                c.width = w;
+                c.height = h;
+                return c;
+            }
+
+            let offW = 1800;
+            let offH = 1344;
+            let gridRows = 96;
+            let cellW = offW / GRID_COLS;
+            let cellH = offH / gridRows;
+
+            const screenBufferCanvas = makeCanvas(offW, offH);
+            const screenBufferCtx = screenBufferCanvas.getContext('2d', { alpha: false });
+            const sampleCanvas = makeCanvas(GRID_COLS, gridRows);
+            const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+            const prevFrameCanvas = makeCanvas(1, 1);
+            const prevFrameCtx = prevFrameCanvas.getContext('2d', { alpha: false });
+            const vignetteCanvas = makeCanvas(1, 1);
+
+            const loadedImages = new Array(PHOTO_LIST.length).fill(null);
+            const preparedAscii = new Array(PHOTO_LIST.length).fill(null);
+
+            let currentIndex = 0;
+            let currentRevealDuration = FIRST_REVEAL_DURATION;
+            let cellsData = [];
+            let revealedCount = 0;
+            let activeFlashCells = [];
+            let hasPrevFade = false;
+
+            let animTime = 0;
+            let isReady = false;
+            let lastTs = 0;
+            let rafId = null;
+
+            function clamp(v, min, max) {
+                return Math.max(min, Math.min(max, v));
+            }
+
+            function showError(msg) {
+                errorBox.textContent = msg;
+                errorBox.style.display = 'block';
+            }
+
+            function prerenderVignette() {
+                vignetteCanvas.width = stageCanvas.width;
+                vignetteCanvas.height = stageCanvas.height;
+                const ctx = vignetteCanvas.getContext('2d');
+                const w = vignetteCanvas.width;
+                const h = vignetteCanvas.height;
+                const rOuter = Math.hypot(w, h) * 0.58;
+                const rInner = Math.min(w, h) * 0.28;
+
+                const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, rInner, w * 0.5, h * 0.5, rOuter);
+                grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+                grad.addColorStop(0.68, 'rgba(6, 5, 8, 0.22)');
+                grad.addColorStop(1, 'rgba(4, 3, 6, 0.78)');
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, w, h);
+            }
+
+            function resize() {
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                stageCanvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+                stageCanvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+                prevFrameCanvas.width = stageCanvas.width;
+                prevFrameCanvas.height = stageCanvas.height;
+                prerenderVignette();
+
+                if (isReady) {
+                    renderScene(animTime);
+                }
+            }
+
+            // Bangun dan cache data ASCII 150 kolom untuk satu foto (utuh sesuai rasio asli)
+            function preparePhotoData(index, img) {
+                if (preparedAscii[index]) return preparedAscii[index];
+
+                const imgAspect = img.naturalWidth / img.naturalHeight;
+                const pOffW = 1800;
+                const pGridRows = Math.max(40, Math.round((GRID_COLS / imgAspect) * (12 / 14)));
+                const pOffH = Math.round(pOffW / imgAspect);
+                const pCellW = pOffW / GRID_COLS;
+                const pCellH = pOffH / pGridRows;
+                const duration = index === 0 ? FIRST_REVEAL_DURATION : NEXT_REVEAL_DURATION;
+
+                sampleCanvas.width = GRID_COLS;
+                sampleCanvas.height = pGridRows;
+                sampleCtx.clearRect(0, 0, GRID_COLS, pGridRows);
+                sampleCtx.imageSmoothingEnabled = true;
+                sampleCtx.imageSmoothingQuality = 'high';
+                sampleCtx.drawImage(img, 0, 0, GRID_COLS, pGridRows);
+
+                const imgData = sampleCtx.getImageData(0, 0, GRID_COLS, pGridRows).data;
+                const totalCells = GRID_COLS * pGridRows;
+                const cells = new Array(totalCells);
+
+                for (let row = 0; row < pGridRows; row++) {
+                    for (let col = 0; col < GRID_COLS; col++) {
+                        const idx = row * GRID_COLS + col;
+                        const p = idx * 4;
+                        const r = imgData[p];
+                        const g = imgData[p + 1];
+                        const b = imgData[p + 2];
+
+                        const rawLum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+                        const lum = clamp((rawLum - 0.5) * 1.24 + 0.52, 0, 1);
+                        const charIdx = Math.min(ASCII_RAMP.length - 1, Math.floor(lum * (ASCII_RAMP.length - 0.01)));
+                        const ch = ASCII_RAMP[charIdx];
+
+                        // Warna mengikuti foto dengan nuansa hangat/sepia
+                        const sepR = Math.min(255, 0.393 * r + 0.769 * g + 0.189 * b);
+                        const sepG = Math.min(255, 0.349 * r + 0.686 * g + 0.168 * b);
+                        const sepB = Math.min(255, 0.272 * r + 0.534 * g + 0.131 * b);
+
+                        const mix = 0.62;
+                        let outR = Math.round(r * (1 - mix) + sepR * mix);
+                        let outG = Math.round(g * (1 - mix) + sepG * mix);
+                        let outB = Math.round(b * (1 - mix) + sepB * mix);
+
+                        outR = Math.min(255, Math.round(outR * 1.12 + 10));
+                        outG = Math.min(255, Math.round(outG * 1.04 + 6));
+                        outB = Math.min(255, Math.round(outB * 0.90 + 2));
+
+                        cells[idx] = {
+                            col,
+                            row,
+                            ch,
+                            color: `rgb(${outR},${outG},${outB})`
+                        };
+                    }
+                }
+
+                // Acak urutan kemunculan sel (Fisher-Yates), awalnya pelan lalu makin cepat
+                for (let i = cells.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    const tmp = cells[i];
+                    cells[i] = cells[j];
+                    cells[j] = tmp;
+                }
+
+                for (let i = 0; i < cells.length; i++) {
+                    const u = (i + 0.5) / cells.length;
+                    cells[i].revealT = duration * Math.pow(u, 1 / 2.2);
+                }
+
+                const data = {
+                    offW: pOffW,
+                    offH: pOffH,
+                    gridRows: pGridRows,
+                    cellW: pCellW,
+                    cellH: pCellH,
+                    duration,
+                    cells
+                };
+                preparedAscii[index] = data;
+                return data;
+            }
+
+            function resetScreenReveal() {
+                revealedCount = 0;
+                activeFlashCells = [];
+                screenBufferCtx.fillStyle = '#07060a';
+                screenBufferCtx.fillRect(0, 0, offW, offH);
+            }
+
+            function activatePhoto(index, capturePrevSnapshot) {
+                const img = loadedImages[index];
+                if (!img) return false;
+
+                if (capturePrevSnapshot) {
+                    prevFrameCanvas.width = stageCanvas.width;
+                    prevFrameCanvas.height = stageCanvas.height;
+                    prevFrameCtx.drawImage(stageCanvas, 0, 0);
+                    hasPrevFade = true;
+                } else {
+                    hasPrevFade = false;
+                }
+
+                const data = preparePhotoData(index, img);
+                currentIndex = index;
+                offW = data.offW;
+                offH = data.offH;
+                gridRows = data.gridRows;
+                cellW = data.cellW;
+                cellH = data.cellH;
+                currentRevealDuration = data.duration;
+                cellsData = data.cells;
+
+                screenBufferCanvas.width = offW;
+                screenBufferCanvas.height = offH;
+                resetScreenReveal();
+
+                animTime = 0;
+                lastTs = 0;
+                updateOverlayUI(0);
+                renderScene(0);
+
+                if (rafId) cancelAnimationFrame(rafId);
+                rafId = requestAnimationFrame(loop);
+                return true;
+            }
+
+            function updateOverlayUI(t) {
+                const isLast = currentIndex >= PHOTO_LIST.length - 1;
+
+                if (isLast) {
+                    tapHint.classList.remove('is-visible');
+                    if (t >= currentRevealDuration * 0.88) {
+                        nextBtn.classList.add('is-visible');
+                    } else {
+                        nextBtn.classList.remove('is-visible');
+                    }
+                    document.body.style.cursor = 'default';
+                } else {
+                    nextBtn.classList.remove('is-visible');
+                    tapHint.textContent = `Ketuk fotonya biar berubah`;
+                    const showDelay = currentIndex === 0 ? 1.4 : 0.4;
+                    if (t >= showDelay) {
+                        tapHint.classList.add('is-visible');
+                    } else {
+                        tapHint.classList.remove('is-visible');
+                    }
+                    document.body.style.cursor = 'pointer';
+                }
+            }
+
+            function advanceScreenReveal(t) {
+                if (revealedCount >= cellsData.length) return;
+
+                screenBufferCtx.font = `700 ${Math.round(cellH * 0.98)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+                screenBufferCtx.textAlign = 'center';
+                screenBufferCtx.textBaseline = 'middle';
+
+                while (revealedCount < cellsData.length && cellsData[revealedCount].revealT <= t) {
+                    const cell = cellsData[revealedCount];
+                    const x = cell.col * cellW;
+                    const y = cell.row * cellH;
+
+                    if (cell.ch !== ' ') {
+                        screenBufferCtx.fillStyle = cell.color;
+                        screenBufferCtx.fillText(cell.ch, x + cellW * 0.5, y + cellH * 0.54);
+                    }
+
+                    activeFlashCells.push({ x, y, born: cell.revealT });
+                    revealedCount++;
+                }
+
+                while (activeFlashCells.length > 0 && t - activeFlashCells[0].born > 0.16) {
+                    activeFlashCells.shift();
+                }
+            }
+
+            function renderScene(t) {
+                if (!isReady) return;
+
+                advanceScreenReveal(t);
+
+                const cw = stageCanvas.width;
+                const ch = stageCanvas.height;
+
+                // Tampilkan foto utuh sesuai rasio aslinya di tengah tanpa zoom dan tanpa terpotong
+                const fitScale = Math.min(cw / offW, ch / offH);
+                const drawW = offW * fitScale;
+                const drawH = offH * fitScale;
+                const drawX = (cw - drawW) * 0.5;
+                const drawY = (ch - drawH) * 0.5;
+
+                stageCtx.fillStyle = '#07060a';
+                stageCtx.fillRect(0, 0, cw, ch);
+
+                // Fade halus foto sebelumnya saat berganti ke foto baru
+                if (hasPrevFade && t < 0.45) {
+                    const prevAlpha = clamp(1 - t / 0.45, 0, 1);
+                    stageCtx.save();
+                    stageCtx.globalAlpha = prevAlpha;
+                    stageCtx.drawImage(prevFrameCanvas, 0, 0, cw, ch);
+                    stageCtx.restore();
+                }
+
+                stageCtx.save();
+                stageCtx.imageSmoothingEnabled = true;
+                stageCtx.imageSmoothingQuality = 'high';
+                stageCtx.drawImage(screenBufferCanvas, drawX, drawY, drawW, drawH);
+
+                // Kilau kotak singkat saat sel karakter ASCII muncul
+                if (activeFlashCells.length > 0) {
+                    const sx = drawW / offW;
+                    const sy = drawH / offH;
+                    for (let i = 0; i < activeFlashCells.length; i++) {
+                        const fc = activeFlashCells[i];
+                        const age = (t - fc.born) / 0.16;
+                        const alpha = clamp(1 - age, 0, 1) * 0.68;
+                        if (alpha <= 0.01) continue;
+                        stageCtx.fillStyle = `rgba(255, 210, 145, ${alpha.toFixed(3)})`;
+                        stageCtx.fillRect(
+                            drawX + fc.x * sx,
+                            drawY + fc.y * sy,
+                            cellW * sx + 0.5,
+                            cellH * sy + 0.5
+                        );
+                    }
+                }
+                stageCtx.restore();
+
+                // Vignette halus di pinggir layar
+                stageCtx.drawImage(vignetteCanvas, 0, 0);
+            }
+
+            function loop(now) {
+                if (!lastTs) lastTs = now;
+                const dt = Math.min(0.05, (now - lastTs) / 1000);
+                lastTs = now;
+
+                const endTime = currentRevealDuration + 0.25;
+                animTime = Math.min(endTime, animTime + dt);
+                updateOverlayUI(animTime);
+                renderScene(animTime);
+
+                if (animTime < endTime) {
+                    rafId = requestAnimationFrame(loop);
+                } else {
+                    rafId = null;
+                }
+            }
+
+            // Cegah klik tombol lanjut ikut memicu pointerdown window
+            nextBtn.addEventListener('pointerdown', (e) => {
+                e.stopPropagation();
+            });
+
+            // Ketuk foto untuk berganti ke foto berikutnya sampai foto terakhir
+            window.addEventListener('pointerdown', () => {
+                if (!isReady) return;
+                if (currentIndex >= PHOTO_LIST.length - 1) return;
+
+                const nextIdx = currentIndex + 1;
+                if (loadedImages[nextIdx]) {
+                    activatePhoto(nextIdx, true);
+                }
+            });
+
+            window.addEventListener('resize', resize);
+            resize();
+
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('autoplay') === '1') {
+                pageFade.classList.add('is-dark');
+            }
+
+            // Preload semua foto secara berurutan, mulai tampil segera saat foto pertama siap
+            function loadPhoto(index) {
+                return new Promise((resolve) => {
+                    const img = new Image();
+                    img.onload = () => {
+                        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                            loadedImages[index] = img;
+                            resolve(img);
+                        } else {
+                            resolve(null);
+                        }
+                    };
+                    img.onerror = () => resolve(null);
+                    img.src = PHOTO_LIST[index];
+                });
+            }
+
+            loadPhoto(0).then((firstImg) => {
+                if (!firstImg) {
+                    pageFade.classList.remove('is-dark');
+                    showError('Gagal memuat "foto.jpg". Pastikan dijalankan lewat Live Server.');
+                    return;
+                }
+
+                try {
+                    preparePhotoData(0, firstImg);
+                } catch (err) {
+                    pageFade.classList.remove('is-dark');
+                    showError('Foto tidak bisa dibaca oleh canvas. Pastikan halaman dibuka lewat Live Server / HTTP server.');
+                    return;
+                }
+
+                isReady = true;
+                requestAnimationFrame(() => {
+                    pageFade.classList.remove('is-dark');
+                    activatePhoto(0, false);
+                });
+
+                // Preload foto2..foto5 di latar belakang
+                for (let i = 1; i < PHOTO_LIST.length; i++) {
+                    loadPhoto(i);
+                }
+            });
+        })();
+    </script>
+</body>
+</html>

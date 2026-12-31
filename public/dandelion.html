@@ -61,8 +61,8 @@
             display: none;
         }
 
-        /* Tombol lanjut ke WhatsApp saat seluruh benih bunga habis */
-        .wa-cta {
+        /* Tombol di bawah untuk langsung menerbangkan semua benih bunga */
+        .blow-all-btn {
             position: fixed;
             left: 50%;
             bottom: max(22px, env(safe-area-inset-bottom));
@@ -71,13 +71,14 @@
             align-items: center;
             justify-content: center;
             gap: 8px;
-            padding: 12px 24px;
+            padding: 12px 26px;
+            border: none;
             border-radius: 999px;
+            cursor: pointer;
             font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
             font-size: 14px;
             font-weight: 700;
             letter-spacing: 0.02em;
-            text-decoration: none;
             color: #241307;
             background: linear-gradient(135deg, #ffe39c 0%, #ffb46e 55%, #ff8874 100%);
             box-shadow:
@@ -91,27 +92,38 @@
             z-index: 20;
         }
 
-        .wa-cta.is-visible {
+        .blow-all-btn.is-visible {
             opacity: 1;
             transform: translateX(-50%) translateY(0);
             pointer-events: auto;
         }
 
-        .wa-cta:active {
+        .blow-all-btn:active {
             transform: translateX(-50%) scale(0.96);
+        }
+
+        /* Lapisan transisi halus menuju halaman foto */
+        .transition-overlay {
+            position: fixed;
+            inset: 0;
+            background: radial-gradient(circle at 50% 45%, #16100c 0%, #07060a 100%);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.95s ease;
+            z-index: 50;
+        }
+
+        .transition-overlay.is-active {
+            opacity: 1;
+            pointer-events: auto;
         }
     </style>
 </head>
 <body>
     <canvas id="glcanvas"></canvas>
-    <div class="hint" id="hint">Ketuk Semua Bunganya</div>
-    <a
-        href="https://wa.me/6281224581295?text=(Kasih%Ucapan)"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="wa-cta"
-        id="waBtn"
-    >Klik Untuk Lanjut</a>
+    <div class="hint" id="hint"></div>
+    <button type="button" class="blow-all-btn" id="blowAllBtn">Terbangkan Semua</button>
+    <div class="transition-overlay" id="transitionOverlay"></div>
 
     <script>
         (function () {
@@ -122,7 +134,8 @@
             // =========================================================================
             const canvas = document.getElementById('glcanvas');
             const hintEl = document.getElementById('hint');
-            const waBtn = document.getElementById('waBtn');
+            const blowAllBtn = document.getElementById('blowAllBtn');
+            const transitionOverlay = document.getElementById('transitionOverlay');
             const gl = canvas.getContext('webgl', {
                 alpha: false,
                 antialias: true,
@@ -1421,8 +1434,8 @@
                 return [rayWorld4[0] / len, rayWorld4[1] / len, rayWorld4[2] / len];
             }
 
-            // Tiup benih pada satu bunga dengan jeda rambat ~1 detik dari titik pukul
-            function blowSingleFlower(flower, center, hitPoint, baseFieldDelay, swipeBoost) {
+            // Tiup benih pada satu bunga dengan jeda rambat gelombang dari titik asal tiupan
+            function blowSingleFlower(flower, center, hitPoint, baseFieldDelay) {
                 const rad = flower.scale * 1.05;
                 let maxDist = 0.001;
                 const dists = new Float32Array(flower.seeds.length);
@@ -1437,6 +1450,7 @@
                     if (dist > maxDist) maxDist = dist;
                 }
 
+                const minReadyTime = Math.max(animTime, flower.bloomOffset + 3.25);
                 const lArr = gpuLines.release.typed;
                 for (let i = 0; i < flower.seeds.length; i++) {
                     const seed = flower.seeds[i];
@@ -1446,8 +1460,8 @@
                     }
 
                     const normDist = dists[i] / maxDist;
-                    const ripple = normDist * (baseFieldDelay > 0 ? 0.55 : 0.95) + seed.rand[0] * 0.08;
-                    const releaseTime = animTime + baseFieldDelay + ripple;
+                    const ripple = normDist * 0.65 + seed.rand[0] * 0.08;
+                    const releaseTime = minReadyTime + baseFieldDelay + ripple;
 
                     const sx = center[0] + seed.dir[0] * rad;
                     const sy = center[1] + seed.dir[1] * rad;
@@ -1458,12 +1472,9 @@
                     const awayLen = Math.hypot(awayX, awayY, awayZ) || 1;
                     awayX /= awayLen; awayY /= awayLen; awayZ /= awayLen;
 
-                    const bx = swipeBoost ? swipeBoost[0] : 0;
-                    const by = swipeBoost ? swipeBoost[1] : 0;
-
-                    let wx = awayX * 0.65 + 0.86 + bx + (seed.rand[1] - 0.5) * 0.45;
-                    let wy = awayY * 0.65 + 0.72 + by + (seed.rand[2] - 0.5) * 0.40;
-                    let wz = awayZ * 0.50 + 0.10 + (seed.rand[3] - 0.5) * 0.45;
+                    let wx = awayX * 0.55 + 0.90 + (seed.rand[1] - 0.5) * 0.42;
+                    let wy = awayY * 0.55 + 0.74 + (seed.rand[2] - 0.5) * 0.38;
+                    let wz = awayZ * 0.45 + 0.12 + (seed.rand[3] - 0.5) * 0.42;
                     const wLen = Math.hypot(wx, wy, wz) || 1;
                     wx /= wLen; wy /= wLen; wz /= wLen;
 
@@ -1473,99 +1484,41 @@
                 flower.blownByClick = true;
             }
 
-            function handleFieldTap(clientX, clientY, swipeBoost) {
-                if (animTime < 3.2) return;
+            let hasBlownAll = false;
+            let hasTriggeredTransition = false;
 
-                if (allFieldSeedsGone(animTime)) {
-                    resetField();
-                    waBtn.classList.remove('is-visible');
-                    hintEl.textContent = 'Ketuk bunganya';
-                    hintEl.style.opacity = '0.85';
-                    return;
-                }
+            function blowAllFlowers() {
+                if (hasBlownAll) return;
+                hasBlownAll = true;
+                blowAllBtn.classList.remove('is-visible');
+                hintEl.textContent = '';
+                hintEl.style.opacity = '0';
 
-                const rayDir = screenToWorldRay(clientX, clientY);
-                if (!rayDir) return;
-
-                // Cek apakah sinar klik mengenai salah satu kepala bunga yang masih punya benih
-                let bestFlower = null;
-                let bestCenter = null;
-                let bestHitPoint = null;
-                let bestCamDist = Infinity;
+                const originPoint = [-1.4, -0.4, 0.4];
+                let maxFieldDist = 0.001;
+                const activeList = [];
 
                 for (const flower of flowers) {
-                    const localT = Math.max(0, animTime - flower.bloomOffset);
-                    if (localT < 3.0) continue;
                     if (!flowerHasRemainingSeeds(flower, animTime)) continue;
-
                     const center = getFlowerCenterAt(flower, animTime);
-                    const radius = flower.scale * 1.15;
-
-                    const ocX = eyePos[0] - center[0];
-                    const ocY = eyePos[1] - center[1];
-                    const ocZ = eyePos[2] - center[2];
-                    const b = ocX * rayDir[0] + ocY * rayDir[1] + ocZ * rayDir[2];
-                    const c = ocX * ocX + ocY * ocY + ocZ * ocZ - radius * radius;
-                    const disc = b * b - c;
-
-                    if (disc >= 0) {
-                        const tHit = -b - Math.sqrt(disc);
-                        if (tHit > 0 && tHit < bestCamDist) {
-                            bestCamDist = tHit;
-                            bestFlower = flower;
-                            bestCenter = center;
-                            bestHitPoint = [
-                                eyePos[0] + rayDir[0] * tHit,
-                                eyePos[1] + rayDir[1] * tHit,
-                                eyePos[2] + rayDir[2] * tHit
-                            ];
-                        }
-                    }
+                    const fDist = Math.hypot(center[0] - originPoint[0], center[1] - originPoint[1], (center[2] - originPoint[2]) * 0.45);
+                    if (fDist > maxFieldDist) maxFieldDist = fDist;
+                    activeList.push({ flower, center, fDist });
                 }
 
-                if (bestFlower) {
-                    // Klik tepat pada satu bunga -> hanya meniup bunga tersebut
-                    blowSingleFlower(bestFlower, bestCenter, bestHitPoint, 0.0, swipeBoost);
-                    syncReleaseBuffers();
-                    hintEl.textContent = 'Ketuk Semua Bunganya';
-                    hintEl.style.opacity = '0.65';
-                } else {
-                    // Klik di area kosong -> meniup SEMUA bunga dengan efek gelombang merambat
-                    const planeT = -eyePos[2] / (Math.abs(rayDir[2]) > 0.05 ? rayDir[2] : -1);
-                    const clickWorld = [
-                        eyePos[0] + rayDir[0] * Math.max(1.5, planeT),
-                        eyePos[1] + rayDir[1] * Math.max(1.5, planeT),
-                        0.0
-                    ];
-
-                    let maxFieldDist = 0.001;
-                    const activeList = [];
-                    for (const flower of flowers) {
-                        const localT = Math.max(0, animTime - flower.bloomOffset);
-                        if (localT < 2.2) continue;
-                        if (!flowerHasRemainingSeeds(flower, animTime)) continue;
-
-                        const center = getFlowerCenterAt(flower, animTime);
-                        const fDist = Math.hypot(center[0] - clickWorld[0], center[1] - clickWorld[1], (center[2] - clickWorld[2]) * 0.45);
-                        if (fDist > maxFieldDist) maxFieldDist = fDist;
-                        activeList.push({ flower, center, fDist });
-                    }
-
-                    for (const item of activeList) {
-                        const waveDelay = (item.fDist / maxFieldDist) * 1.35;
-                        blowSingleFlower(item.flower, item.center, clickWorld, waveDelay, swipeBoost);
-                    }
-
-                    syncReleaseBuffers();
-                    hintEl.textContent = '';
-                    hintEl.style.opacity = '0.65';
+                for (const item of activeList) {
+                    const waveDelay = (item.fDist / maxFieldDist) * 1.15;
+                    blowSingleFlower(item.flower, item.center, originPoint, waveDelay);
                 }
+
+                syncReleaseBuffers();
             }
 
-            // Penanganan pointer (geser = putar kamera, ketuk = tiup benih / tumbuh ulang)
+            blowAllBtn.addEventListener('click', blowAllFlowers);
+
+            // Penanganan pointer (hanya geser untuk putar kamera; bunga tidak bisa diklik langsung)
             let activePointerId = null;
             let lastX = 0, lastY = 0;
-            let totalDragDist = 0;
 
             canvas.addEventListener('pointerdown', (e) => {
                 if (activePointerId !== null) return;
@@ -1573,7 +1526,6 @@
                 canvas.setPointerCapture(e.pointerId);
                 lastX = e.clientX;
                 lastY = e.clientY;
-                totalDragDist = 0;
             });
 
             canvas.addEventListener('pointermove', (e) => {
@@ -1582,7 +1534,6 @@
                 const dx = e.clientX - lastX;
                 const dy = e.clientY - lastY;
 
-                totalDragDist += Math.hypot(dx, dy);
                 targetYaw = Math.max(-0.85, Math.min(0.85, targetYaw - dx * 0.0055));
                 targetPitch = Math.max(-0.35, Math.min(0.65, targetPitch + dy * 0.0045));
 
@@ -1593,11 +1544,6 @@
             function handlePointerEnd(e) {
                 if (e.pointerId !== activePointerId) return;
                 activePointerId = null;
-
-                // Hanya dianggap klik jika tidak sedang menggeser kamera
-                if (totalDragDist < 10) {
-                    handleFieldTap(e.clientX, e.clientY, null);
-                }
             }
 
             canvas.addEventListener('pointerup', handlePointerEnd);
@@ -1624,12 +1570,18 @@
 
                 viewMat = lookAtMatrix(eyePos, TARGET_POS, [0, 1, 0]);
 
-                if (animTime > 6.0 && allFieldSeedsGone(animTime)) {
-                    hintEl.textContent = '';
-                    hintEl.style.opacity = '0';
-                    waBtn.classList.add('is-visible');
-                } else if (waBtn.classList.contains('is-visible')) {
-                    waBtn.classList.remove('is-visible');
+                // Tampilkan tombol di bawah setelah bunga mulai mekar (tidak bisa diklik langsung di bunga)
+                if (!hasBlownAll && animTime >= 2.8) {
+                    blowAllBtn.classList.add('is-visible');
+                }
+
+                // Setelah semua benih selesai terbang dan menghilang, transisi halus ke foto.html
+                if (hasBlownAll && !hasTriggeredTransition && animTime > 4.0 && allFieldSeedsGone(animTime)) {
+                    hasTriggeredTransition = true;
+                    transitionOverlay.classList.add('is-active');
+                    setTimeout(() => {
+                        window.location.href = 'foto.html?autoplay=1';
+                    }, 950);
                 }
 
                 gl.clear(gl.COLOR_BUFFER_BIT);
